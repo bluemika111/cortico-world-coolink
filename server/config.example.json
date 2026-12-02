@@ -1,0 +1,14 @@
+{
+  "token": "请改成你自己的共享口令-至少16位随机字符",
+  "host": "0.0.0.0",
+  "port": 45880,
+  "maxText": 4000,
+  "maxImage": 8388608,
+  "msgPerMin": 40,
+  "historyMax": 500,
+  "historyTtlHours": 24,
+  "ackTimeoutMs": 10000,
+  "ackMaxRetries": 3,
+  "heartbeatTimeoutMs": 60000,
+  "ban": []
+}

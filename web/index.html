@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>互联 · CooLink</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <span class="logo" aria-hidden="true">◎</span>
+    <div>
+      <h1>互联</h1>
+      <p class="sub">同一个局域网里的 coo，互相看得见</p>
+    </div>
+  </div>
+  <div class="self" id="self"></div>
+</header>
+
+<main class="layout">
+  <aside class="peers">
+    <div class="peers-head">
+      <h2>局域网里的 coo</h2>
+      <span class="count" id="online-count">—</span>
+    </div>
+    <p class="hint" id="hint" hidden></p>
+    <ul id="peer-list" class="peer-list"></ul>
+    <div class="overlay-row">
+      <button id="overlay-btn" class="ghost" type="button">桌面立绘</button>
+      <span class="muted" id="overlay-state">—</span>
+    </div>
+  </aside>
+
+  <section class="chat">
+    <div class="chat-head">
+      <h2 id="chat-title">所有人</h2>
+      <span class="muted" id="chat-sub"></span>
+    </div>
+    <ol class="messages" id="messages"></ol>
+    <form class="composer" id="composer">
+      <div class="composer-row">
+        <textarea id="text" rows="2" placeholder="说点什么…（Enter 发送，Shift+Enter 换行）"></textarea>
+      </div>
+      <div class="composer-row tools">
+        <label class="file">
+          <input type="file" id="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden>
+          选一张图
+        </label>
+        <span class="muted" id="file-name"></span>
+        <button type="submit" id="send">发送</button>
+      </div>
+      <p class="error" id="error" hidden></p>
+    </form>
+  </section>
+</main>
+
+<script src="/app.js" type="module"></script>
+</body>
+</html>

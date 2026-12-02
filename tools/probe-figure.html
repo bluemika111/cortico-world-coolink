@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>立绘帧探针</title>
+<style>
+  body { margin: 0; background: #14161d; color: #e9edf6; font: 13px/1.5 "Microsoft YaHei UI", sans-serif; }
+  #grid { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px; }
+  .cell { position: relative; width: 210px; height: 256px; background: rgba(255,255,255,.04); }
+  .cell iframe { width: 100%; height: 100%; border: 0; display: block; background: transparent; }
+  .cell b { position: absolute; top: 2px; left: 4px; font: 11px monospace; color: #9fb0d0; }
+  #log { padding: 8px; white-space: pre-wrap; font: 11.5px/1.45 monospace; color: #b9c6dd; }
+</style>
+</head>
+<body>
+<div id="grid"></div>
+<div id="log"></div>
+<script type="module">
+/**
+ * Runs the pet's figure frame at a known stage size and reports, per frame, whether it said `ready`,
+ * what `layout()` says (x and box, in stage pixels) and anything it reported as an error. The point is
+ * to see how a pack's body lands inside a 210x256 cell — the sprite wall picks bounds and start.x, so a
+ * body that arrives off-centre or too big shows up here as numbers, not as a picture.
+ *
+ * `mode=par` mounts every frame at once, `mode=seq` waits for each to say `ready` before mounting the
+ * next, `mode=gap` sleeps `gap` ms between mounts. The pet answers a request in a few hundred ms, so
+ * mounting six at once leaves most of them waiting on the module graph — this is how that shows up.
+ *
+ *   /tools/probe-figure.html?schemes=deepseek-maid,claude-maid&mode=seq
+ */
+const q = new URLSearchParams(location.search);
+// 包清单和 model.json 走同源代理（桌宠那边没有 CORS，帧里的 CSP 也不许它自己联网），
+// 就是插件 server.ts 里那两个 /api/figure/* 端点。
+const PACKS_URL = q.get('packs') || '/api/figure/packs';
+const PACK = q.get('pack') || 'whale';
+const MODEL_URL = q.get('model') || `/api/figure/model?pack=${encodeURIComponent(PACK)}`;
+const SCHEMES = (q.get('schemes') || 'deepseek-maid').split(',').filter(Boolean);
+const MODE = q.get('mode') || 'par';
+const GAP = Number(q.get('gap') || 0);
+const W = Number(q.get('w') || 210);
+const H = Number(q.get('h') || 256);
+const S = Number(q.get('s') || 0.9);
+const BUDGET = Number(q.get('budget') || 60000);
+
+const logEl = document.getElementById('log');
+const report = [];
+const log = (s) => { report.push(s); logEl.textContent = report.join('\n'); console.log(s); };
+window.__report = report;
+window.__done = false;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const t0 = performance.now();
+const at = () => `${Math.round(performance.now() - t0)}ms`;
+
+const listing = await fetch(PACKS_URL).then((r) => r.json()).catch(() => null);
+const ORIGIN = listing?.origin ?? null;
+const list = Array.isArray(listing) ? listing : (listing?.packs ?? []);
+const pack = list.find((p) => p.id === PACK);
+window.__info = { origin: ORIGIN, packs: list.map((p) => p.id), pack, schemes: SCHEMES, mode: MODE };
+log(`origin=${ORIGIN} packs=${window.__info.packs.join(',')} | found=${!!pack} base=${pack?.base} entry=${pack?.entry} model=${pack?.model}`);
+if (!ORIGIN || !pack) {
+  log('没有桌宠可借，停在这里');
+  window.__done = true;
+  throw new Error('no pet');
+}
+
+const model = pack.model ? await fetch(MODEL_URL).then((r) => r.json()).catch(() => null) : null;
+log(`model: units=${JSON.stringify(model?.units)} schemes=${(model?.schemes ?? []).map((s) => s.id).join('|')} outfits=${(model?.outfits ?? []).map((o) => o.id).join('|')}`);
+
+const frames = [];
+window.__frames = frames;
+
+/** 挂一帧，返回在它 ready / 报错 / 超时后解决的那个 promise。 */
+function mount(scheme, ms = 15000) {
+  const cell = document.createElement('div');
+  cell.className = 'cell';
+  const tag = document.createElement('b');
+  tag.textContent = scheme;
+  const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-scripts');
+  frame.src = `${ORIGIN}/figure-frame`;
+  cell.append(frame, tag);
+  document.getElementById('grid').append(cell);
+
+  const state = { scheme, el: frame, ready: false, error: null, layout: null, frames: 0, ms: null };
+  frames.push(state);
+
+  const settled = new Promise((resolve) => {
+    const timer = setTimeout(() => resolve('timeout'), ms);
+    window.addEventListener('message', (e) => {
+      if (e.source !== frame.contentWindow) return;
+      const m = e.data || {};
+      if (m.t === 'loaded') {
+        frame.contentWindow.postMessage({
+          t: 'init',
+          entry: new URL(pack.entry, new URL(pack.base, ORIGIN)).href,
+          export: pack.export,
+          base: new URL(pack.base, ORIGIN).href,
+          model: model ?? undefined,
+          scheme,
+          start: { x: W / 2, facing: 1, enter: 'drop' },
+          theme: 'dark',
+          bounds: { W, H, floorY: H, S },
+          language: 'zh',
+        }, '*');
+        log(`[${scheme}] ${at()} loaded → init sent`);
+      } else if (m.t === 'ready') {
+        state.ready = true;
+        state.ms = Math.round(performance.now() - t0);
+        clearTimeout(timer);
+        log(`[${scheme}] ${at()} ready (z=${m.z}, ${(m.words ?? []).length} words)`);
+        resolve('ready');
+      } else if (m.t === 'error') {
+        state.error = m.message;
+        clearTimeout(timer);
+        log(`[${scheme}] ${at()} ERROR ${m.message}`);
+        resolve('error');
+      } else if (m.t === 'frame') {
+        state.frames += 1;
+        state.layout = m.layout;
+        if (state.frames % 120 === 1) {
+          const l = m.layout ?? {};
+          log(`[${scheme}] ${at()} frame ${state.frames} x=${Math.round(l.x)} mode=${l.mode} box=${JSON.stringify(l.box)}`);
+        }
+      }
+    });
+  });
+
+  state.settled = settled;
+  return state;
+}
+
+for (const scheme of SCHEMES) {
+  const st = mount(scheme);
+  if (MODE === 'seq') {
+    await st.settled;
+  } else if (MODE === 'gap' && GAP) {
+    await sleep(GAP);
+  }
+}
+
+// 一个 rAF 喂所有帧，和 live.js 一样。
+let last = performance.now();
+const step = (now) => {
+  const dt = Math.min(0.06, (now - last) / 1000);
+  last = now;
+  for (const f of frames) f.el.contentWindow?.postMessage({ t: 'tick', dt }, '*');
+  requestAnimationFrame(step);
+};
+requestAnimationFrame(step);
+
+const deadline = Date.now() + BUDGET;
+while (Date.now() < deadline && frames.some((f) => !f.ready && !f.error)) await sleep(250);
+
+for (const f of frames) {
+  const l = f.layout ?? {};
+  log(`[${f.scheme}] SUMMARY ready=${f.ready} err=${f.error} ms=${f.ms} frames=${f.frames} x=${Math.round(l.x)} box=${JSON.stringify(l.box)} facing=${l.facing} mode=${l.mode}`);
+}
+log(`ALL DONE in ${at()}`);
+window.__done = true;
+</script>
+</body>
+</html>

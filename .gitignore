@@ -1,0 +1,8 @@
+node_modules/
+scratch/
+*.log
+dist/
+.vitest/
+*.tsbuildinfo
+.cache/
+.probe/

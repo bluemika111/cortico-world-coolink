@@ -1,0 +1,5 @@
+# 统一用 LF：Windows 上检出也保持脚本与源码一致，免得每次提交都整文件变更
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.ico binary

@@ -1,0 +1,208 @@
+/* 立绘墙：桌面上的一排小人。窗口是透明置顶的，所以这里不许有不透明的底。 */
+:root {
+  --ink: #f2f4f8;
+  --ink-dim: rgba(242, 244, 248, .62);
+  --bubble: rgba(20, 22, 30, .72);
+  --line: rgba(255, 255, 255, .12);
+  --on: #4cc26e;
+  --off: #8a8f98;
+  --sans: "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --mono: "Cascadia Mono", Consolas, monospace;
+  /*
+   * 一格多宽、人多大，由 live.js 按 URL 上的 w/scale 改。
+   * 走道宽度（--card-w 减掉身位）才是她真正能走的距离，格子窄了她只能原地蹭。
+   */
+  --fig-scale: .62;
+  --card-w: 302px;
+  --stage-h: calc(256px * var(--fig-scale));
+  --plate-h: 52px;
+  --card-h: calc(var(--stage-h) + var(--plate-h) + 8px);
+  /* 整排离工作区底边多高：挡住任务栏时往上抬 */
+  --wall-bottom: 0px;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: transparent;
+  overflow: hidden;
+  font-family: var(--sans);
+  /* 桌面立绘窗里不要文字被选中 */
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 浏览器里直接看的时候给个底，窗口里靠 body[data-bare] 去掉 */
+body:not([data-bare]) {
+  background:
+    radial-gradient(1200px 600px at 20% 0%, #1d2230 0%, #12141b 55%, #0d0e13 100%);
+  padding: 18px;
+}
+
+#wall {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 8px;
+}
+
+/* 桌面立绘窗：整屏透明画布，小人贴在工作区底边一字排开。 */
+body[data-bare] #wall {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: var(--wall-bottom);
+  justify-content: center;
+  align-content: flex-end;
+  gap: 0;
+  padding: 0;
+}
+
+body[data-bare][data-align="left"] #wall { justify-content: flex-start; }
+body[data-bare][data-align="right"] #wall { justify-content: flex-end; }
+
+body[data-bare] #empty { display: none; }
+
+.coo {
+  position: relative;
+  width: var(--card-w);
+  height: var(--card-h);
+  flex: 0 0 auto;
+}
+
+.coo .stage {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: var(--plate-h);
+  height: var(--stage-h);
+  /* 帧里的 CSP 是 sandbox，iframe 自己透明 */
+  background: transparent;
+}
+
+.coo iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  display: block;
+  background: transparent;
+  pointer-events: none;
+}
+
+/*
+ * 拎起来：窗口是穿透的，光标落到她身上才把鼠标借过来（见 live.js 的 updateHover），
+ * 所以这里的光标形状只在借到鼠标之后才看得见——按住的时候给个「抓着」的样子。
+ */
+.coo.hover { cursor: grab; }
+.coo.held { cursor: grabbing; z-index: 40; }
+body.holding,
+body.holding * { cursor: grabbing !important; }
+
+/* 离开了地面，地上那摊影子就不该跟着飞 */
+.coo.held .stage::after,
+.coo.air .stage::after { opacity: 0; }
+.coo.held .plate,
+.coo.air .plate { opacity: .7; }
+.coo .stage { transform-origin: 50% 88%; }
+
+/* 小人在画布上会有一点自己的投影，这里补一层贴着地面的光，免得像浮着 */
+.coo .stage::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: 6px;
+  width: calc(var(--stage-h) * .62);
+  height: calc(var(--stage-h) * .08);
+  transform: translateX(-50%);
+  border-radius: 50%;
+  background: radial-gradient(closest-side, rgba(0, 0, 0, .34), rgba(0, 0, 0, 0));
+  pointer-events: none;
+}
+
+.coo .plate {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: 0;
+  height: 44px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  padding: 5px 10px;
+  border-radius: 12px;
+  background: var(--bubble);
+  border: 1px solid var(--line);
+  backdrop-filter: blur(6px);
+  overflow: hidden;
+}
+
+.coo .who {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: 600 12.5px/1.25 var(--sans);
+  color: var(--ink);
+  white-space: nowrap;
+}
+
+.coo .who .dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--off);
+  flex: 0 0 auto;
+}
+
+.coo.online .who .dot { background: var(--on); }
+
+.coo .who .name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.coo .say {
+  font: 400 11.5px/1.3 var(--sans);
+  color: var(--ink-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.coo .say.human { color: #ffd9a8; }
+
+.coo .badge {
+  position: absolute;
+  top: 6px;
+  right: 8px;
+  font: 500 10px/1 var(--mono);
+  color: var(--ink-dim);
+  background: var(--bubble);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 5px;
+  opacity: 0;
+  transition: opacity .18s;
+}
+
+.coo:hover .badge { opacity: 1; }
+
+.coo.failed .stage::before {
+  content: "立绘加载失败";
+  position: absolute;
+  inset: auto 0 40% 0;
+  text-align: center;
+  font: 500 12px/1.4 var(--sans);
+  color: var(--ink-dim);
+}
+
+#empty {
+  margin: 24px;
+  font: 400 13px/1.6 var(--sans);
+  color: var(--ink-dim);
+}
+
+#empty[hidden] { display: none; }

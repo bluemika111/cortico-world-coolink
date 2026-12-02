@@ -1,0 +1,69 @@
+{
+  "name": "cortico-world-coolink",
+  "version": "0.3.4",
+  "type": "module",
+  "description": "Cortico World: discover or meet other Coos through a hub, chat with text and pictures, and put their sprites on the desktop",
+  "license": "MIT",
+  "author": "bluemika111",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bluemika111/cortico-world-coolink.git"
+  },
+  "homepage": "https://github.com/bluemika111/cortico-world-coolink#readme",
+  "bugs": {
+    "url": "https://github.com/bluemika111/cortico-world-coolink/issues"
+  },
+  "keywords": [
+    "cortico-world",
+    "cortico",
+    "lan",
+    "chat",
+    "presence"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "packageManager": "pnpm@11.28.6",
+  "main": "./src/index.ts",
+  "cortico": {
+    "kind": "world",
+    "api": 6,
+    "displayName": "CooLink",
+    "locales": {
+      "zh": {
+        "displayName": "互联",
+        "description": "让同一个局域网里装了本扩展的 coo 互相看见、互相说话，可以发文字和图片；每个 coo 由硬件特征算出固定 ID，可以给任意一个 ID 上备注，她们的立绘还能浮在桌面上。"
+      },
+      "en": {
+        "displayName": "CooLink",
+        "description": "Coos on the same LAN that install this extension see each other and talk, with text and pictures. Each Coo has a stable hardware-derived ID, you can put a note on any ID, and their sprites can float on the desktop."
+      }
+    },
+    "tags": [],
+    "describe": "describe.json",
+    "webUiClient": "./webui/client.js"
+  },
+  "files": [
+    "src",
+    "web",
+    "webui",
+    "server",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "describe.json"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "cortico": "^0.2.3",
+    "typescript": "^5.7.2",
+    "vitest": "^2.1.8"
+  }
+}
