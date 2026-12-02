@@ -443,6 +443,54 @@ describe('World 接线', () => {
     expect(state.self.overlayToken).toBe('');
   });
 
+  it('重开还没落地时被关掉，不会又自己开回来', async () => {
+    let release: (() => void) | null = null;
+    let launched = 0;
+    const launcher = (): OverlayHandle => {
+      launched += 1;
+      return {
+        pid: 8000 + launched,
+        running: true,
+        stop() {
+          /* 假装在退 */
+        },
+        wait: () =>
+          new Promise<void>((resolve) => {
+            release = resolve;
+          }),
+      };
+    };
+    const cfg: CoolinkConfigSection = {
+      ...COOLINK_DEFAULTS,
+      name: '测试机',
+      port: 46_600 + Math.floor(Math.random() * 200),
+      autoOverlay: false,
+    };
+    const w = new CoolinkWorld({ cfg, timezone: 'Asia/Shanghai', dataDir, transport: 'none', fingerprint: TEST_FP, launcher });
+    world = w;
+    await w.start(host.asHost());
+    const inner = w as unknown as {
+      httpPort: number;
+      setOverlay(on: boolean): { ok: boolean };
+      syncOverlayPlace(): void;
+      uiState(): { self: { overlay: boolean } };
+    };
+    inner.httpPort = 46_399;
+
+    inner.setOverlay(true);
+    expect(launched).toBe(1);
+
+    cfg.overlayAlign = 'left';
+    inner.syncOverlayPlace(); // 开始等旧窗退掉
+    inner.setOverlay(false); // 这中间主人收起了立绘墙
+    // TS 看不到回调里赋的值，这里显式放行
+    (release as null | (() => void))?.();
+    for (let i = 0; i < 4; i += 1) await new Promise((r) => setTimeout(r, 5));
+
+    expect(launched).toBe(1);
+    expect(inner.uiState().self.overlay).toBe(false);
+  });
+
   it('启动时的立绘开关不炸：非 Windows 或起不来都只是回执', async () => {
     const made = make();
     world = made.world;

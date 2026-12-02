@@ -224,6 +224,8 @@ export class CoolinkWorld implements World {
   private overlayToken = '';
   /** 正在重开窗口：这期间旧的退出事件不该再触发一次重开。 */
   private overlayRestarting = false;
+  /** 主人要的是开着还是关着。重开是异步的，中途被关掉就不能再自己开回来。 */
+  private overlayWanted = false;
   private readonly instance = randomUUID();
   private readonly fingerprint: HardwareFingerprint;
   /** ID 档案：id、生成时间、硬件变化史。启动时从盘上读，读完就不再改。 */
@@ -1215,6 +1217,7 @@ export class CoolinkWorld implements World {
   }
 
   private setOverlay(on: boolean): { ok: boolean; reason?: string } {
+    this.overlayWanted = on;
     if (on) {
       if (this.overlay?.running) return { ok: true };
       if (!this.httpPort) return { ok: false, reason: '聊天服务没起来，立绘窗没有东西可显示' };
@@ -1288,7 +1291,7 @@ export class CoolinkWorld implements World {
         old.stop();
         await old.wait(2500);
       }
-      if (!this.running) return;
+      if (!this.running || !this.overlayWanted) return;
       this.setOverlay(true);
     } finally {
       this.overlayRestarting = false;
