@@ -16,6 +16,10 @@ const arg = (name, fallback) => {
 };
 
 const PORT = Number(arg('port', '45899'));
+/** 假装自己是那扇立绘窗：`--sid=` 给的值会写进 `/api/state`，页面拿它比对自己的号。 */
+const SID = arg('sid', '');
+/** `--dup=1` 造一台「换过 ID 的机器」：同一个地址两个 ID，用来验证墙上只画一个人。 */
+const DUP = arg('dup', '') === '1';
 const PET = Number(arg('pet', '7797'));
 const PEERS = Number(arg('peers', '3'));
 const WEB = resolve(fileURLToPath(new URL('../web', import.meta.url)));
@@ -44,13 +48,15 @@ const assetCache = new Map();
 
 function fakePeers() {
   const now = Date.now();
-  return Array.from({ length: PEERS }, (_, i) => ({
+  const list = Array.from({ length: PEERS }, (_, i) => ({
     id: `COO-${String(10000 + i * 7919).slice(0, 5)}-${String(20000 + i * 104729).slice(0, 5)}`,
     name: NAMES[i % NAMES.length],
     display: NAMES[i % NAMES.length],
     note: i === 0 ? '楼下那台' : '',
     online: true,
     via: 'lan',
+    // 一台机器一个地址：同地址的两个 ID 就是同一个人换了身份，墙上只该画一格。
+    address: `10.0.0.${10 + i}`,
     owner: '小明',
     port: 45872,
     lastText: i === 0 ? '在的，你说' : i === 1 ? '这张图好看吗' : '',
@@ -60,6 +66,10 @@ function fakePeers() {
     figure: FIGURES[i % FIGURES.length],
     index: now,
   }));
+  if (DUP && list[0]) {
+    list.push({ ...list[0], id: 'COO-OLDID-00001', name: '旧身份', display: '旧身份', note: '', lastSeen: Date.now() - 1000 });
+  }
+  return list;
 }
 
 const server = createServer(async (req, res) => {
@@ -68,7 +78,14 @@ const server = createServer(async (req, res) => {
 
   if (path === '/api/state') {
     res.writeHead(200, { 'content-type': MIME['.json'] });
-    res.end(JSON.stringify({ self: { id: 'COO-SELF0-00000', name: '我' }, peers: fakePeers(), messages: [] }));
+    res.end(
+      JSON.stringify({
+        // 没给 --sid 时照旧当作「浏览器里直接看」，页面不会自毁
+        self: { id: 'COO-SELF0-00000', name: '我', overlay: Boolean(SID), overlayToken: SID },
+        peers: fakePeers(),
+        messages: [],
+      }),
+    );
     return;
   }
   // 和 src/server.ts 一样：`/api/figure/packs` 答 `{ origin, packs }`，不是桌宠那份裸数组。

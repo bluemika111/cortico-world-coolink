@@ -59,6 +59,21 @@ describe('立绘墙那一页', () => {
     expect(src).toContain('GRAVITY');
     expect(src).toContain('stepFlight');
   });
+
+  it('窗口编号对不上就自己退场', () => {
+    const src = read('web/live.js');
+    // 地址上的 sid 要和 /api/state 里的 overlayToken 一致；不一致说明这扇窗已经过期
+    expect(src).toContain("params.get('sid')");
+    expect(src).toContain('self.overlayToken !== SID');
+    expect(src).toContain('function retire(');
+  });
+
+  it('一台机器只站一个人', () => {
+    const src = read('web/live.js');
+    // 同一地址的两条记录（换过 ID、装过两次扩展）只画一格
+    expect(src).toContain('pickOnePerMachine');
+    expect(src).toContain("`ip:${addr}`");
+  });
 });
 
 describe('设置面板那一页', () => {

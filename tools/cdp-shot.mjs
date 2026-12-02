@@ -29,6 +29,8 @@ const DRAGS = process.argv
   .map((a) => a.slice(7).split(',').map(Number))
   .filter((p) => p.length === 4 && p.every((n) => Number.isFinite(n)));
 const AFTER_DRAG = Number(arg('after-drag', '450'));
+/** `--block-close=1`：把 `window.close` 换成摆设，好观察「这一页决定自毁之后」的样子。 */
+const BLOCK_CLOSE = arg('block-close', '') === '1';
 const PORT = 9222 + Math.floor(Math.random() * 300);
 const EDGE = arg(
   'edge',
@@ -62,7 +64,8 @@ const child = spawn(
     '--disable-extensions',
     '--enable-unsafe-swiftshader',
     '--hide-scrollbars',
-    URL_,
+    // 起在空白页上：真正那一页由 CDP 导航进去，`--block-close` 之类的注入才落得到它身上。
+    'about:blank',
   ],
   { stdio: 'ignore' },
 );
@@ -123,6 +126,14 @@ try {
   await send('Runtime.enable');
   await send('Log.enable');
   await send('Page.enable');
+  if (BLOCK_CLOSE) {
+    // 先把初始那一页换掉，注入才会落在真正的页面上：启动参数里带的那一页在 CDP 连上之前就加载完了。
+    await send('Page.navigate', { url: 'about:blank' });
+    await sleep(120);
+    await send('Page.addScriptToEvaluateOnNewDocument', {
+      source: "window.close = () => { document.documentElement.dataset.closeBlocked = ''; };",
+    });
+  }
   await send('Page.navigate', { url: URL_ });
   await sleep(WAIT);
 

@@ -66,6 +66,10 @@ body[data-bare][data-align="right"] #wall { justify-content: flex-end; }
 
 body[data-bare] #empty { display: none; }
 
+/* 这一页已经不是当前那扇窗了：东西收干净，就算窗口关不掉也别在桌上留人 */
+body[data-retired] #wall,
+body[data-retired] #empty { display: none; }
+
 .coo {
   position: relative;
   width: var(--card-w);

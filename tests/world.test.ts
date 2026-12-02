@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { CoolinkWorld } from '../src/world.ts';
 import { COOLINK_DEFAULTS, type CoolinkConfigSection } from '../src/config.ts';
 import type { HardwareFingerprint } from '../src/identity.ts';
+import type { LaunchOptions, OverlayHandle } from '../src/overlay.ts';
 import type { PeerRegistry } from '../src/peers.ts';
 import { FakeHost } from './helpers/fake-host.ts';
 
@@ -374,6 +375,72 @@ describe('World 接线', () => {
     const avatar = await fetch(`http://127.0.0.1:${port}/avatar/COO-AAAAA-AAAAA.svg`);
     expect(avatar.headers.get('content-type')).toContain('image/svg+xml');
     expect(await avatar.text()).toContain('<svg');
+  });
+
+  it('重开窗口时，旧窗口的退出事件不会把新窗口弄丢', async () => {
+    // 早期版本在退出回调里无条件清空句柄：换摆法时旧进程的退出比新窗口晚到，
+    // 于是新窗口还在桌上站着，句柄却没了——开关显示「关」，关也关不掉，再开就多一个她。
+    const launches: Array<{ handle: OverlayHandle; opts: LaunchOptions }> = [];
+    const launcher = (opts: LaunchOptions): OverlayHandle => {
+      let exited = false;
+      const handle: OverlayHandle = {
+        pid: 7000 + launches.length,
+        get running() {
+          return !exited;
+        },
+        stop() {
+          exited = true;
+        },
+        async wait() {
+          /* 假的，不等 */
+        },
+      };
+      launches.push({ handle, opts });
+      return handle;
+    };
+
+    const cfg: CoolinkConfigSection = {
+      ...COOLINK_DEFAULTS,
+      name: '测试机',
+      port: 46_400 + Math.floor(Math.random() * 200),
+      autoOverlay: false,
+    };
+    const w = new CoolinkWorld({ cfg, timezone: 'Asia/Shanghai', dataDir, transport: 'none', fingerprint: TEST_FP, launcher });
+    world = w;
+    await w.start(host.asHost());
+    const inner = w as unknown as {
+      httpPort: number;
+      setOverlay(on: boolean): { ok: boolean; reason?: string };
+      syncOverlayPlace(): void;
+      uiState(): { self: { overlay: boolean; overlayToken: string } };
+    };
+    inner.httpPort = 46_299;
+
+    expect(inner.setOverlay(true).ok).toBe(true);
+    expect(launches.length).toBe(1);
+    const first = launches[0]!;
+    expect(first.opts.url).toContain('&sid=');
+
+    // 换摆法 → 重开
+    cfg.overlayAlign = 'right';
+    inner.syncOverlayPlace();
+    for (let i = 0; i < 4; i += 1) await new Promise((r) => setTimeout(r, 5));
+    expect(launches.length).toBe(2);
+    const second = launches[1]!;
+    const tokenOf = (url: string) => new URL(url).searchParams.get('sid') ?? '';
+    expect(tokenOf(second.opts.url)).not.toBe(tokenOf(first.opts.url));
+
+    // 旧窗口的退出事件晚到：不能把新的句柄清掉
+    first.opts.onExit(first.handle, 0);
+    let state = inner.uiState();
+    expect(state.self.overlay).toBe(true);
+    expect(state.self.overlayToken).toBe(tokenOf(second.opts.url));
+
+    // 关掉：撤号，页面自己会退场
+    inner.setOverlay(false);
+    state = inner.uiState();
+    expect(state.self.overlay).toBe(false);
+    expect(state.self.overlayToken).toBe('');
   });
 
   it('启动时的立绘开关不炸：非 Windows 或起不来都只是回执', async () => {

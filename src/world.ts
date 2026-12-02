@@ -39,7 +39,7 @@ import {
   renderSendReceipt,
   renderWhoami,
 } from './model-text.ts';
-import { launchOverlay, overlayUrl, type OverlayHandle, type OverlayPlace } from './overlay.ts';
+import { launchOverlay, overlayUrl, type LaunchOptions, type OverlayHandle, type OverlayPlace } from './overlay.ts';
 import { displayName, PeerRegistry, type PeerRecord } from './peers.ts';
 import { PetLink } from './petlink.ts';
 import { FigureProxy } from './figureproxy.ts';
@@ -196,6 +196,8 @@ export interface CoolinkWorldOptions {
   transport?: 'real' | 'none';
   /** 测试注入：换一套硬件指纹，用来验证"硬件变了 ID 也不变"。 */
   fingerprint?: HardwareFingerprint;
+  /** 测试注入：换一个立绘窗启动器，不真的起 Electron。 */
+  launcher?: (opts: LaunchOptions) => OverlayHandle | null;
 }
 
 interface OutgoingImage {
@@ -215,6 +217,13 @@ export class CoolinkWorld implements World {
   private overlay: OverlayHandle | null = null;
   /** 立绘窗现在用的那套摆法；配置改了和它对不上就重开。 */
   private overlayPlaceKey = '';
+  /**
+   * 这一扇窗的编号。每次开窗换一个，页面拿自己对不上就自毁——
+   * 句柄丢了（老版本那种）或者进程杀不干净时，桌面上不会留一只关不掉的她。
+   */
+  private overlayToken = '';
+  /** 正在重开窗口：这期间旧的退出事件不该再触发一次重开。 */
+  private overlayRestarting = false;
   private readonly instance = randomUUID();
   private readonly fingerprint: HardwareFingerprint;
   /** ID 档案：id、生成时间、硬件变化史。启动时从盘上读，读完就不再改。 */
@@ -440,6 +449,7 @@ export class CoolinkWorld implements World {
     this.saveTimer = null;
     this.overlay?.stop();
     this.overlay = null;
+    this.overlayToken = '';
     this.discovery?.stop();
     this.discovery = null;
     this.hub?.stop();
@@ -1209,15 +1219,28 @@ export class CoolinkWorld implements World {
       if (this.overlay?.running) return { ok: true };
       if (!this.httpPort) return { ok: false, reason: '聊天服务没起来，立绘窗没有东西可显示' };
       const place = this.overlayPlace();
-      const handle = launchOverlay({
-        url: overlayUrl(this.httpPort, OVERLAY_MAX_FIGURES, place),
+      const launch = this.opts.launcher ?? launchOverlay;
+      const token = randomUUID().replace(/-/g, '').slice(0, 10);
+      // 先记下 token 再起窗：页面可能一起来就问状态，问到的必须是这一扇窗的号。
+      this.overlayToken = token;
+      const handle = launch({
+        url: overlayUrl(this.httpPort, OVERLAY_MAX_FIGURES, place, token),
         cwd: PLUGIN_DIR,
-        onExit: () => {
+        // 只认「现在这一个」的退出。重开窗口时旧进程的退出事件常常比新窗口还晚到，
+        // 早期版本在这里无条件清空字段，于是新窗口的句柄丢了：桌上还站着人，开关却是关的，
+        // 关也没反应，再开又多一个人出来。
+        onExit: (dead) => {
+          if (this.overlay !== dead) return;
           this.overlay = null;
+          this.overlayPlaceKey = '';
+          this.overlayToken = '';
         },
         log: this.host?.log ?? { warn: () => {}, info: () => {} },
       });
-      if (!handle) return { ok: false, reason: process.platform === 'win32' ? '立绘窗没起来' : '只有 Windows 支持' };
+      if (!handle) {
+        this.overlayToken = '';
+        return { ok: false, reason: process.platform === 'win32' ? '立绘窗没起来' : '只有 Windows 支持' };
+      }
       this.overlay = handle;
       this.overlayPlaceKey = this.placeKey(place);
       // 窗口打开的同时就开始热资源：页面里的第一格会跟这里抢同一批请求，单飞合并，不会重复拉。
@@ -1227,6 +1250,8 @@ export class CoolinkWorld implements World {
     this.overlay?.stop();
     this.overlay = null;
     this.overlayPlaceKey = '';
+    // 先撤号：万一进程没死透，页面自己会发现「我已经不是那扇窗了」并在几秒内关掉。
+    this.overlayToken = '';
     return { ok: true };
   }
 
@@ -1238,14 +1263,36 @@ export class CoolinkWorld implements World {
    * 挂在扫掉线的那条定时器上，五秒内生效，不用人手动关一次再开。
    */
   private syncOverlayPlace(): void {
-    if (!this.overlay?.running) return;
+    if (!this.overlay) return;
     const key = this.placeKey(this.overlayPlace());
     if (key === this.overlayPlaceKey) return;
-    this.host?.log.info('互联：立绘墙摆法变了，重开窗口', { from: this.overlayPlaceKey, to: key });
-    this.overlay.stop();
+    void this.restartOverlay(key);
+  }
+
+  /**
+   * 换一种摆法：等旧窗口真的退掉，再开新的。
+   *
+   * 不等就会有一小段时间两扇窗同时在桌上——各自画一份同样的立绘，看起来就是「两个她」。
+   * 旧窗口最多等两秒半，等不到就先撤号：页面那边对不上号会自己关。
+   */
+  private async restartOverlay(nextKey: string): Promise<void> {
+    if (this.overlayRestarting) return;
+    this.overlayRestarting = true;
+    const old = this.overlay;
+    this.host?.log.info('互联：立绘墙摆法变了，重开窗口', { from: this.overlayPlaceKey, to: nextKey });
     this.overlay = null;
     this.overlayPlaceKey = '';
-    this.setOverlay(true);
+    this.overlayToken = '';
+    try {
+      if (old) {
+        old.stop();
+        await old.wait(2500);
+      }
+      if (!this.running) return;
+      this.setOverlay(true);
+    } finally {
+      this.overlayRestarting = false;
+    }
   }
 
   /** 把要用的那一套立绘资源拉热。桌宠忙起来一个请求要好几秒，先拉比每帧自己等好。 */
@@ -1304,6 +1351,8 @@ export class CoolinkWorld implements World {
         port: this.httpPort,
         discoveryPort: this.discoveryPort,
         overlay: Boolean(this.overlay?.running),
+        /** 现在这扇立绘窗的号；立绘页拿 URL 上的 sid 跟它比，对不上就自己关。 */
+        overlayToken: this.overlayToken,
         overlayPlace: this.overlayPlace(),
         fingerprint: fingerprintSummary(this.fingerprint),
         identity: {

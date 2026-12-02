@@ -65,6 +65,8 @@ const SCALE = Math.min(SCALE_MAX, Math.max(SCALE_MIN, Number(params.get('scale')
 const STAGE_H = Math.round(STAGE_UNIT * SCALE);
 /** 一格多宽：身位 + 走道。窗宽放不下时 flex 会换行，不改逻辑。 */
 const CARD_W = Math.round(STAGE_H * WALK_ROOM);
+/** 这一扇窗的号，由插件写在地址上；`/api/state` 里那个对不上就说明我不是当前那扇窗了。 */
+const SID = params.get('sid') || '';
 const ALIGN = params.get('align') === 'left' || params.get('align') === 'right' ? params.get('align') : 'center';
 const BOTTOM = Math.max(0, Math.round(Number(params.get('bottom')) || 0));
 
@@ -351,6 +353,8 @@ const sprites = new Map();
 /** 等着开帧的立绘，一次只开一个。 */
 const queue = [];
 let pumping = false;
+/** 这一页已经退休了：不再刷新、不再画人。 */
+let retired = false;
 let host = null;
 let pack = null;
 
@@ -623,22 +627,84 @@ async function loadFigureHost() {
   }
 }
 
+/**
+ * 一屏只画一个人。
+ *
+ * 同一台机器换了 ID（换网卡、换虚拟机、装了两次扩展）会在名单里留下两条记录，
+ * 两条都在线，桌上就并排站着两个一模一样的她——用户看到的「两个她」很可能就是这种。
+ * 局域网里一条地址就是一台机器，按地址收一个：优先留已经有卡片的那条，否则留最新看见的。
+ */
+function pickOnePerMachine(peers) {
+  const picked = new Map();
+  for (const peer of peers) {
+    if (!peer || typeof peer !== 'object') continue;
+    if (peer.online !== true) continue;
+    const id = String(peer.id ?? '');
+    if (!id) continue;
+    const addr = typeof peer.address === 'string' ? peer.address.trim() : '';
+    // 服务模式下一个地址后面可能坐着好几个人（同一个 NAT），只按 ID 分。
+    const key = addr && peer.via === 'lan' ? `ip:${addr}` : `id:${id}`;
+    const prev = picked.get(key);
+    if (!prev) {
+      picked.set(key, peer);
+      continue;
+    }
+    const prevHas = cards.has(String(prev.id ?? ''));
+    const nextHas = cards.has(id);
+    if (prevHas !== nextHas) {
+      if (nextHas) picked.set(key, peer);
+      continue;
+    }
+    if ((Number(peer.lastSeen) || 0) > (Number(prev.lastSeen) || 0)) picked.set(key, peer);
+  }
+  return [...picked.values()];
+}
+
+/** 退休：把桌上的东西收干净，然后请窗口关掉自己。 */
+function retire(reason) {
+  if (retired) return;
+  retired = true;
+  for (const [id, card] of cards) {
+    sprites.get(id)?.dispose();
+    sprites.delete(id);
+    card.el.remove();
+    cards.delete(id);
+  }
+  queue.length = 0;
+  wall.replaceChildren();
+  empty.hidden = true;
+  document.body.dataset.retired = '';
+  console.info(`互联：${reason}，这一页停止绘制`);
+  try {
+    window.close();
+  } catch {
+    // 关不掉就这样空着，反正桌上已经没有人了。
+  }
+}
+
 /** 拉一次状态，增减卡片。 */
 async function refresh() {
+  if (retired) return;
   let state;
   try {
     state = await fetch('/api/state').then((r) => r.json());
   } catch {
     return;
   }
+  const self = state && typeof state.self === 'object' && state.self ? state.self : {};
+  // 我不是当前那扇窗了（被重开取代、或者主人已经收起了立绘墙）：自己关掉。
+  // 窗口是被 Electron 起的，脚本关自己是被允许的；退一步说就算关不掉，也不能在桌上留人。
+  if (SID && (self.overlayToken !== SID || self.overlay !== true)) {
+    retire('这扇立绘窗已经过期');
+    return;
+  }
+
   const peers = Array.isArray(state.peers) ? state.peers : [];
   const seen = new Set();
 
-  for (const peer of peers) {
+  for (const peer of pickOnePerMachine(peers)) {
     const id = String(peer.id ?? '');
     if (!id) continue;
-    // 只画在线的；离线的连立绘带卡片一起收掉，桌面上不留空位。
-    if (peer.online !== true) continue;
     seen.add(id);
 
     let card = cards.get(id);
@@ -804,7 +870,9 @@ async function boot() {
   await loadFigureHost();
   await refresh();
   loop();
-  setInterval(() => void refresh(), POLL_MS);
+  setInterval(() => {
+    if (!retired) void refresh();
+  }, POLL_MS);
 }
 
 // 排查用：控制台里能看清每格到底走到哪一步了。

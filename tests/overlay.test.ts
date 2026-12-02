@@ -8,6 +8,13 @@ describe('立绘墙摆法', () => {
     expect(url).toBe('http://127.0.0.1:45872/live.html?bare=1&max=6&align=left&bottom=64&scale=0.7');
   });
 
+  it('窗口编号写在地址上，页面才认得出自己是不是当前那扇', () => {
+    const url = overlayUrl(45_872, 6, { align: 'right', bottom: 0, scale: 0.62 }, 'a1b2c3');
+    expect(url).toContain('&sid=a1b2c3');
+    // 没有编号（预览页）时不拼空参数
+    expect(overlayUrl(45_872, 6, { align: 'right', bottom: 0, scale: 0.62 })).not.toContain('sid=');
+  });
+
   it('给的数不体面也不会拼出坏地址', () => {
     const url = overlayUrl(12_345, 0, { align: 'center', bottom: -20, scale: 0.62 });
     expect(url).toContain('max=1');

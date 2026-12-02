@@ -16,8 +16,11 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 
 export interface OverlayHandle {
+  readonly pid: number;
   readonly running: boolean;
   stop(): void;
+  /** 等它真的退掉；超时也返回，调用方据此决定要不要硬杀。 */
+  wait(timeoutMs: number): Promise<void>;
 }
 
 export interface LaunchOptions {
@@ -25,7 +28,11 @@ export interface LaunchOptions {
   url: string;
   /** 子进程的工作目录固定为插件目录，不碰主程序目录。 */
   cwd: string;
-  onExit: (code: number | null) => void;
+  /**
+   * 窗口退出。**带上退出的是哪一个**：重开窗口时旧进程的退出事件常常比新窗口还晚到，
+   * 调用方必须比一下句柄，不能见到退出就把字段清空——那是「关了还有」的来历。
+   */
+  onExit: (self: OverlayHandle, code: number | null) => void;
   log: { warn(msg: string, data?: unknown): void; info(msg: string, data?: unknown): void };
 }
 
@@ -78,27 +85,58 @@ export function launchOverlay(opts: LaunchOptions): OverlayHandle | null {
   }
 
   const proc = child;
+  const pid = child.pid;
   const startedAt = Date.now();
-  proc.on('error', (err) => opts.log.warn('互联：立绘窗出错', { err: String(err) }));
-  proc.on('exit', (code) => {
-    opts.log.info('互联：立绘窗已退出', { code, 存活ms: Date.now() - startedAt });
-    opts.onExit(code);
+  let exited = false;
+  let resolveExit: (() => void) | null = null;
+  const gone = new Promise<void>((resolve) => {
+    resolveExit = resolve;
   });
-  proc.unref();
-  opts.log.info('互联：立绘窗已启动', { pid: proc.pid, url: opts.url });
 
-  return {
+  const handle: OverlayHandle = {
+    pid,
     get running() {
-      return proc.exitCode === null && proc.signalCode === null;
+      return !exited;
     },
     stop() {
+      if (exited) return;
       try {
         proc.kill();
       } catch {
         // 已经退了。
       }
+      // Windows 上只杀主进程有时会留下渲染进程，窗口就成了桌面上点不掉的残影。
+      // 一秒后还没退干净，连整棵进程树一起收。
+      if (process.platform === 'win32') {
+        setTimeout(() => {
+          if (exited) return;
+          try {
+            spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+              stdio: 'ignore',
+              windowsHide: true,
+              env: { ...process.env },
+            });
+          } catch {
+            // 收不掉也不至于崩，页面那边还有一道自毁。
+          }
+        }, 1200).unref();
+      }
+    },
+    wait(timeoutMs) {
+      return Promise.race([gone, new Promise<void>((resolve) => setTimeout(resolve, timeoutMs).unref())]);
     },
   };
+
+  proc.on('error', (err) => opts.log.warn('互联：立绘窗出错', { err: String(err) }));
+  proc.on('exit', (code) => {
+    exited = true;
+    resolveExit?.();
+    opts.log.info('互联：立绘窗已退出', { pid, code, 存活ms: Date.now() - startedAt });
+    opts.onExit(handle, code);
+  });
+  proc.unref();
+  opts.log.info('互联：立绘窗已启动', { pid, url: opts.url });
+  return handle;
 }
 
 /** 立绘墙的摆法：贴哪边、离底多高、多大。 */
@@ -115,11 +153,15 @@ export interface OverlayPlace {
  * 她能在格子里走多远就是这个宽度减掉身位，格子太窄就只能原地晃；`align` / `bottom` 让整排
  * 挪开任务栏那一块。窗口本身是铺满工作区、`movable: false` 的，位置只能从页面里调；
  * 而每格立绘在页面里是可以拎起来拖的（窗口的鼠标穿透由页面按需向宿主借）。
+ *
+ * `sid` 是这一扇窗的编号：服务端每开一次窗口换一个，页面拿自己和 `/api/state` 里那个比，
+ * 对不上就自己关掉。窗口被杀丢了、或者旧窗口赖着不走时，这是最后一道保险。
  */
-export function overlayUrl(port: number, max: number, place: OverlayPlace): string {
+export function overlayUrl(port: number, max: number, place: OverlayPlace, sid = ''): string {
   const { align, bottom, scale } = place;
+  const token = sid ? `&sid=${encodeURIComponent(sid)}` : '';
   return (
     `http://127.0.0.1:${port}/live.html?bare=1&max=${Math.max(1, Math.round(max))}` +
-    `&align=${align}&bottom=${Math.max(0, Math.round(bottom))}&scale=${scale}`
+    `&align=${align}&bottom=${Math.max(0, Math.round(bottom))}&scale=${scale}${token}`
   );
 }
