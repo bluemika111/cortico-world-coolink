@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Coolink Hub 面板</title>
+<link rel="stylesheet" href="/admin/style.css">
+</head>
+<body>
+
+<div id="login" class="login">
+  <form id="login-form" class="login-box">
+    <h1>Coolink Hub</h1>
+    <p class="muted">输入管理口令进入面板（不是发给 Coo 的聊天口令）</p>
+    <input id="token-input" type="password" autocomplete="current-password" placeholder="config.json 里的 adminToken" required>
+    <button type="submit">进入</button>
+    <p id="login-error" class="err"></p>
+  </form>
+</div>
+
+<div id="app" hidden>
+  <header>
+    <div class="brand">Coolink Hub <span class="tag">v1</span></div>
+    <div class="stats">
+      <div><b id="st-seq">–</b><span>seq</span></div>
+      <div><b id="st-online">–</b><span>在线</span></div>
+      <div><b id="st-conn">–</b><span>连接</span></div>
+      <div><b id="st-pending">–</b><span>待确认</span></div>
+      <div><b id="st-up">–</b><span>运行</span></div>
+    </div>
+    <button id="refresh" class="ghost">刷新</button>
+  </header>
+
+  <main>
+    <section class="card span2" id="card-token">
+      <h2>两套口令 <span class="hint">聊天口令发给 Coo；管理口令只给操作者，互不通用</span></h2>
+      <div class="token-row">
+        <span class="token-label">管理</span>
+        <code id="admin-token-value">••••••••••••••••</code>
+        <button id="token-copy" class="ghost small">复制</button>
+      </div>
+      <div class="token-row">
+        <span class="token-label">聊天</span>
+        <code id="chat-token-value">••••••••••••••••</code>
+        <button id="chat-copy" class="ghost small">复制</button>
+      </div>
+      <div class="token-row"><button id="token-toggle" class="ghost small">显示</button></div>
+      <p class="muted" id="panel-note"></p>
+    </section>
+
+    <section class="card span2">
+      <h2>发一条消息 <span class="hint">主人广播：from 仍是被借用那台 Coo 的 ID</span></h2>
+      <form id="send-form">
+        <div class="grid">
+          <label>以谁的名义 <select id="f-from"></select></label>
+          <label>发给 <select id="f-to"></select></label>
+          <label>身份 <select id="f-actor"><option value="human">human（主人）</option><option value="coo">coo</option></select></label>
+          <label>主人称呼 <input id="f-owner" placeholder="小陈"></label>
+          <label>类型 <select id="f-kind"><option value="text">text</option><option value="image">image</option></select></label>
+          <label id="f-text-label">正文 <input id="f-text" placeholder="晚饭别等我"></label>
+          <label id="f-sha-label" hidden>图片 sha256 <input id="f-sha" placeholder="64 位十六进制"></label>
+          <label id="f-mime-label" hidden> MIME <select id="f-mime"><option>image/png</option><option>image/jpeg</option><option>image/webp</option><option>image/gif</option></select></label>
+          <label id="f-bytes-label" hidden>字节数 <input id="f-bytes" type="number" min="1" placeholder="812345"></label>
+        </div>
+        <div class="actions"><button type="submit" class="primary">发送</button><span id="send-result" class="muted"></span></div>
+      </form>
+    </section>
+
+    <section class="card">
+      <h2>在线成员</h2>
+      <div id="members" class="table"></div>
+    </section>
+
+    <section class="card">
+      <h2>封禁名单 <span class="hint">握手时直接回 401</span></h2>
+      <div class="actions">
+        <input id="ban-id" placeholder="COO-XXXXX-XXXXX">
+        <button id="ban-btn" class="ghost">拉黑</button>
+      </div>
+      <div id="bans" class="list"></div>
+    </section>
+
+    <section class="card span2">
+      <h2>最近消息 <span class="hint">只显示摘要，正文来自客户端</span></h2>
+      <div id="messages" class="table"></div>
+    </section>
+
+    <section class="card span2">
+      <h2>事件</h2>
+      <div id="events" class="list"></div>
+    </section>
+  </main>
+</div>
+
+<script src="/admin/app.js"></script>
+</body>
+</html>

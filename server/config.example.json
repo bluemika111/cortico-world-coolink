@@ -1,7 +1,9 @@
 {
-  "token": "请改成你自己的共享口令-至少16位随机字符",
+  "token": "聊天口令-发给所有Coo-至少16位随机字符",
+  "adminToken": "管理口令-只给操作者-与聊天口令不同",
   "host": "0.0.0.0",
   "port": 45880,
+  "adminLan": false,
   "maxText": 4000,
   "maxImage": 8388608,
   "msgPerMin": 40,
@@ -10,5 +12,6 @@
   "ackTimeoutMs": 10000,
   "ackMaxRetries": 3,
   "heartbeatTimeoutMs": 60000,
+  "membersPushMs": 10000,
   "ban": []
 }

@@ -1,15 +1,15 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-title Coolink Hub - 服务模式服务端
+title Coolink Hub
 echo.
-echo   Coolink Hub  ^|  docs/PROTOCOL-SERVICE.md v1
+echo   Coolink Hub v1 - docs/PROTOCOL-SERVICE.md
 echo   ------------------------------------------------
 echo.
 node hub.mjs %*
 if errorlevel 1 (
   echo.
-  echo   启动失败。请确认已安装 Node.js 22 或更高版本，并查看上方日志。
+  echo   Failed to start. Need Node.js 22 or newer. See log above.
 )
 echo.
 pause

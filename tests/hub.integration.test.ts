@@ -79,7 +79,7 @@ beforeAll(async () => {
     log += b.toString('utf8');
   });
   try {
-    await waitFor('服务端起监听', () => /监听|listening/i.test(log), 20_000);
+    await waitFor('服务端起监听', () => /已启动|listening/i.test(log), 20_000);
   } catch (err) {
     throw new Error(`服务端没起来：${(err as Error).message}\n--- hub 输出 ---\n${log}`);
   }
@@ -121,7 +121,7 @@ describe.skipIf(!ENABLED)('服务模式真链路', () => {
     await waitFor('乙收到甲的消息', () => b.host.events.some((e) => e.type === 'coolink.message' && e.text.includes('到服务端了吗')));
     const got = b.host.events.find((e) => e.type === 'coolink.message')!;
     expect(got.text).toContain(a.internals.selfId);
-    expect(got.text).toContain('甲');
+    expect(got.text, `实际正文/${JSON.stringify(got.text)}/`).toContain('甲');
 
     // 主人自己广播：事件类型不同，正文写明是谁的主人。
     await a.internals.operatorSend({ target: 'all', text: '我是甲的主人' });

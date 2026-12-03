@@ -15,12 +15,15 @@ const TOKEN = 'SmokeToken-0123456789-abcdef';
 const PORT = 46000 + Math.floor(Math.random() * 1000);
 const URL_WS = `ws://127.0.0.1:${PORT}/v1/socket`;
 const URL_HTTP = `http://127.0.0.1:${PORT}`;
+const ADMIN_TOKEN = 'AdminToken-9876543210-fedcba';
 const AUTH = { Authorization: `Bearer ${TOKEN}` };
+const AUTH_ADMIN = { Authorization: `Bearer ${ADMIN_TOKEN}` };
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'coolink-smoke-'));
 const configPath = path.join(tmp, 'config.json');
 fs.writeFileSync(configPath, JSON.stringify({
   token: TOKEN,
+  adminToken: ADMIN_TOKEN,
   host: '127.0.0.1',
   port: PORT,
   dataDir: path.join(tmp, 'data'),
@@ -28,6 +31,7 @@ fs.writeFileSync(configPath, JSON.stringify({
   ackTimeoutMs: 200,
   ackMaxRetries: 3,
   heartbeatTimeoutMs: 700,
+  membersPushMs: 300,
   historyMax: 50,
 }));
 
@@ -387,6 +391,93 @@ await step('actor=human 仅转手、owner 保留', async () => {
   assert.equal(got.actor, 'human');
   assert.equal(got.owner, '小陈');
   assert.equal(got.from, 'COO-AAAAA-AAAAA');
+});
+
+/* Web 管理面板 */
+await step('Web 面板：双口令隔离 / state / 主人广播 / 封禁落盘', async () => {
+  // 页面本身开放，否则浏览器看不到登录框；API 才要口令。
+  assert.equal((await fetch(`${URL_HTTP}/admin/`)).status, 200);
+  assert.equal((await fetch(`${URL_HTTP}/admin`)).status, 200);
+  assert.equal((await fetch(`${URL_HTTP}/admin/api/state`)).status, 401);
+  const page = await fetch(`${URL_HTTP}/admin/`);
+  assert.equal(page.status, 200);
+  assert.ok((await page.text()).includes('Coolink Hub'));
+  for (const asset of ['/admin/app.js', '/admin/style.css']) {
+    const assetRes = await fetch(`${URL_HTTP}${asset}`);
+    assert.equal(assetRes.status, 200, `${asset} 应可加载`);
+    if (asset.endsWith('style.css')) {
+      // 少了这条，.login 的 display:grid 会盖掉 hidden，登录层永远藏不掉。
+      assert.ok((await assetRes.text()).includes('[hidden]'), 'CSS 必须显式隐藏 [hidden]');
+    }
+  }
+
+  const getState = async () => (await fetch(`${URL_HTTP}/admin/api/state`, { headers: AUTH_ADMIN })).json();
+  const s1 = await getState();
+  assert.equal(s1.v, 1);
+  assert.equal(s1.chatToken, TOKEN);
+  assert.equal(s1.adminToken, ADMIN_TOKEN);
+  assert.notEqual(s1.chatToken, s1.adminToken);
+  assert.ok(s1.members.length >= 2);
+  assert.equal(typeof s1.seq, 'number');
+  assert.equal(typeof s1.membersPushMs, 'number');
+
+  const jsText = await (await fetch(`${URL_HTTP}/admin/app.js`)).text();
+  assert.ok(jsText.includes("$('#login').hidden = true") && jsText.includes('自动登录'), '自动登录也要收起登录层');
+  assert.ok(jsText.includes('dataset.tip'), '顶部状态要有悬停详情');
+
+  // 两套口令互不通用：聊天口令进不了面板，管理口令也进不了聊天/blob。
+  assert.equal((await fetch(`${URL_HTTP}/admin/api/state`, { headers: AUTH })).status, 401);
+  assert.equal((await fetch(`${URL_HTTP}/v1/blob/${globalThis.__smokeSha}`, { headers: AUTH_ADMIN })).status, 401);
+  let wrongOpened = false;
+  try {
+    await Client.open({ Authorization: `Bearer ${ADMIN_TOKEN}` });
+    wrongOpened = true;
+  } catch { /* 升级阶段 401，符合预期 */ }
+  assert.equal(wrongOpened, false, '管理口令不能用来连聊天 WebSocket');
+
+  const sent = await fetch(`${URL_HTTP}/admin/api/send`, {
+    method: 'POST',
+    headers: { ...AUTH_ADMIN, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      from: 'COO-AAAAA-AAAAA', to: '*', actor: 'human', owner: '小陈', kind: 'text', text: '面板喊话',
+    }),
+  });
+  assert.equal(sent.status, 200);
+  assert.ok((await sent.json()).seq > 0);
+  const got = await globalThis.__b2.next((o) => o.op === 'msg' && o.text === '面板喊话');
+  assert.equal(got.actor, 'human');
+  assert.equal(got.owner, '小陈');
+  assert.equal(got.from, 'COO-AAAAA-AAAAA');
+
+  const banned = await fetch(`${URL_HTTP}/admin/api/ban`, {
+    method: 'POST', headers: { ...AUTH_ADMIN, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'COO-BANNED-0001' }),
+  });
+  assert.equal(banned.status, 200);
+  assert.ok((await getState()).bans.includes('COO-BANNED-0001'));
+  assert.deepEqual(JSON.parse(fs.readFileSync(configPath, 'utf8')).ban, ['COO-BANNED-0001']);
+
+  const blocked = await Client.open();
+  blocked.send(hello('COO-BANNED-0001'));
+  assert.equal((await blocked.next(isErr(401))).code, 401);
+  assert.equal(await blocked.closed, 4001);
+
+  const unbanned = await fetch(`${URL_HTTP}/admin/api/unban`, {
+    method: 'POST', headers: { ...AUTH_ADMIN, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'COO-BANNED-0001' }),
+  });
+  assert.equal(unbanned.status, 200);
+  assert.equal((await getState()).bans.length, 0);
+});
+
+await step('定时推 members，客户端不会把连着的人扫离线', async () => {
+  const c = await Client.open();
+  c.send(hello('COO-KEEP-AAAAA'));
+  await c.next((o) => o.op === 'welcome');
+  await c.next((o) => o.op === 'members'); // 加入时推的那一次
+  const periodic = await c.next((o) => o.op === 'members', 1500);
+  assert.ok(Array.isArray(periodic.members));
+  c.close();
 });
 
 A.close();

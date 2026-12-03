@@ -40,6 +40,18 @@ describe('peer 名录', () => {
     expect(back.cameOnline).toBe(true);
   });
 
+  it('服务模式：名单由服务端说话，本地不按时间猜', () => {
+    let now = 1_000;
+    const reg = new PeerRegistry({ now: () => now, offlineMs: 5_000 });
+    reg.observe(ann(), 'hub.local:45880', 'hub');
+    // 服务端只在有人进出时推名单：一小时没动静，人也还在那儿
+    now += 3_600_000;
+    expect(reg.sweep((p) => p.via === 'hub')).toHaveLength(0);
+    expect(reg.get('COO-3M7QA-9K2PD')?.online).toBe(true);
+    // 服务端断了就没人替他说话：回落成本地超时
+    expect(reg.sweep()).toHaveLength(1);
+  });
+
   it('改名字会报出旧名字', () => {
     const reg = new PeerRegistry({ now: () => 1 });
     reg.observe(ann(), '10.0.0.2');

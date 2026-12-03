@@ -28,6 +28,8 @@ export interface PeerRecord {
   online: boolean;
   messages: number;
   lastText: string;
+  /** 最后一条消息是谁发的：`in` 她发来的，`out` 我发出去的。 */
+  lastDir: 'in' | 'out';
   /** 最后一条消息的时刻，ms。 */
   lastAt: number;
 }
@@ -41,6 +43,7 @@ interface StoredPeer {
   lastSeen?: number;
   messages?: number;
   lastText?: string;
+  lastDir?: 'in' | 'out';
   lastAt?: number;
 }
 
@@ -99,6 +102,7 @@ export class PeerRegistry {
         online: true,
         messages: 0,
         lastText: '',
+        lastDir: 'in',
         lastAt: 0,
       };
       this.peers.set(a.id, peer);
@@ -119,12 +123,20 @@ export class PeerRegistry {
     return { peer: existing, isNew: false, cameOnline: !wasOnline, renamedFrom };
   }
 
-  /** 超过 offlineMs 没广播的标记为离线，返回这一轮掉线的人。 */
-  sweep(): PeerRecord[] {
+  /**
+   * 超过 offlineMs 没广播的标记为离线，返回这一轮掉线的人。
+   *
+   * `keep` 留给服务模式：那边根本没有广播，在线状态由服务端的成员表说话，
+   * 而服务端只在**有人进出时**才推一次名单。安静半小时不代表人走了——
+   * 本地按时间猜，只会把好好在线的人一个个标成离线。
+   */
+  sweep(keep?: (peer: PeerRecord) => boolean): PeerRecord[] {
     const now = this.now();
     const dropped: PeerRecord[] = [];
     for (const peer of this.peers.values()) {
-      if (peer.online && now - peer.lastSeen > this.offlineMs) {
+      if (!peer.online) continue;
+      if (keep?.(peer)) continue;
+      if (now - peer.lastSeen > this.offlineMs) {
         peer.online = false;
         dropped.push(peer);
       }
@@ -181,11 +193,13 @@ export class PeerRegistry {
     return fuzzy.length === 1 ? fuzzy[0] : null;
   }
 
-  bumpMessage(id: string, text: string): void {
+  /** 记一句往来。`dir` 是方向：她发来的还是我发出去的——投影上的气泡只认前一种。 */
+  bumpMessage(id: string, text: string, dir: 'in' | 'out' = 'in'): void {
     const peer = this.peers.get(id);
     if (!peer) return;
     peer.messages += 1;
     peer.lastText = text.slice(0, 160);
+    peer.lastDir = dir;
     peer.lastAt = this.now();
   }
 
@@ -217,6 +231,7 @@ export class PeerRegistry {
         lastSeen: p.lastSeen,
         messages: p.messages,
         lastText: p.lastText,
+        lastDir: p.lastDir,
         lastAt: p.lastAt,
       })),
     };
@@ -248,6 +263,7 @@ export class PeerRegistry {
         online: false,
         messages: Number(p.messages) || 0,
         lastText: typeof p.lastText === 'string' ? p.lastText.slice(0, 160) : '',
+        lastDir: p.lastDir === 'out' ? 'out' : 'in',
         lastAt: Number(p.lastAt) || 0,
       });
     }

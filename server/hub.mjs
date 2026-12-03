@@ -37,6 +37,9 @@ const DEFAULTS = {
   ackTimeoutMs: 10_000,
   ackMaxRetries: 3,
   heartbeatTimeoutMs: 60_000,
+  // 客户端用 20 秒没广播就标离线的规则；定期推一次成员表让它刷新 lastSeen。
+  membersPushMs: 10_000,
+  adminLan: false,
   ban: [],
 };
 
@@ -90,7 +93,8 @@ function help() {
 用法: node hub.mjs [选项]
 
   --config <文件>      配置文件路径（默认 ./config.json，不存在会自动生成并写入随机口令）
-  --token <口令>       覆盖配置里的口令（也可用环境变量 COOLINK_TOKEN）
+  --token <口令>       聊天口令，发给 Coo（环境变量 COOLINK_TOKEN）
+  --admin-token <口令> 管理口令，进 /admin（环境变量 COOLINK_ADMIN_TOKEN）
   --host <地址>        默认 0.0.0.0
   --port <端口>        默认 45880
   --data-dir <目录>    历史与 blob 的存放位置（默认 ./data）
@@ -130,14 +134,19 @@ function loadConfig() {
     return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
   };
 
+  // 聊天口令发给所有 Coo；管理口令只给操作者，权限更大，绝不共用。
   let token = pick(args.token, process.env.COOLINK_TOKEN, disk.token);
   if (typeof token !== 'string') token = '';
-  if (!token) {
-    token = crypto.randomBytes(24).toString('base64url');
+  let adminToken = pick(args['admin-token'], process.env.COOLINK_ADMIN_TOKEN, disk.adminToken);
+  if (typeof adminToken !== 'string') adminToken = '';
+  const missing = !token || !adminToken;
+  if (!token) token = crypto.randomBytes(24).toString('base64url');
+  if (!adminToken) adminToken = crypto.randomBytes(24).toString('base64url');
+  if (missing) {
     try {
       fs.mkdirSync(path.dirname(file), { recursive: true });
-      fs.writeFileSync(file, `${JSON.stringify({ ...disk, token }, null, 2)}\n`, { mode: 0o600 });
-      log(`未找到口令，已生成并写入 ${file}`);
+      fs.writeFileSync(file, `${JSON.stringify({ ...disk, token, adminToken }, null, 2)}\n`, { mode: 0o600 });
+      log(`口令不完整，已生成缺失项并写入 ${file}`);
     } catch (err) {
       log('写入配置文件失败：', err.message);
     }
@@ -147,6 +156,7 @@ function loadConfig() {
     host: String(pick(args.host, process.env.COOLINK_HOST, disk.host, DEFAULTS.host)),
     port: posInt(pick(args.port, process.env.COOLINK_PORT, disk.port), DEFAULTS.port),
     token,
+    adminToken,
     maxText: posInt(pick(args['max-text'], process.env.COOLINK_MAX_TEXT, disk.maxText), DEFAULTS.maxText),
     maxImage: posInt(pick(args['max-image'], process.env.COOLINK_MAX_IMAGE, disk.maxImage), DEFAULTS.maxImage),
     msgPerMin: posInt(pick(args['msg-per-min'], process.env.COOLINK_MSG_PER_MIN, disk.msgPerMin), DEFAULTS.msgPerMin),
@@ -157,6 +167,8 @@ function loadConfig() {
     ackTimeoutMs: posInt(disk.ackTimeoutMs, DEFAULTS.ackTimeoutMs),
     ackMaxRetries: posInt(disk.ackMaxRetries, DEFAULTS.ackMaxRetries),
     heartbeatTimeoutMs: posInt(disk.heartbeatTimeoutMs, DEFAULTS.heartbeatTimeoutMs),
+    membersPushMs: posInt(disk.membersPushMs, DEFAULTS.membersPushMs),
+    adminLan: disk.adminLan === true,
     dataDir: path.resolve(String(pick(
       args['data-dir'], process.env.COOLINK_DATA_DIR, disk.dataDir, path.join(HERE, 'data'),
     ))),
@@ -394,12 +406,43 @@ class Hub {
     this.seen = new Map();
     this.pending = new Map();
     this.blobs = new Map();
+    this.events = [];
+    this.startedAt = Date.now();
     this.blobDir = path.join(cfg.dataDir, 'blobs');
     this.historyFile = path.join(cfg.dataDir, 'history.jsonl');
     fs.mkdirSync(this.blobDir, { recursive: true });
     this.loadState();
     this.sweeper = setInterval(() => this.sweep(), 5000);
     this.sweeper.unref?.();
+    // 协议只要求进出时推 members；这里额外定期推一次，避免客户端把连着的人扫成离线。
+    this.membersTimer = setInterval(() => {
+      if (this.members.size) this.pushMembers();
+    }, cfg.membersPushMs);
+    this.membersTimer.unref?.();
+  }
+
+  /** 只记事件摘要，绝不记消息正文。 */
+  event(text) {
+    this.events.push({ at: new Date().toISOString(), text: String(text).slice(0, 160) });
+    while (this.events.length > 100) this.events.shift();
+  }
+
+  /** 封禁列表写回配置文件，重启后仍生效。 */
+  saveBan() {
+    try {
+      let disk = {};
+      try {
+        disk = JSON.parse(fs.readFileSync(cfg.configFile, 'utf8'));
+      } catch { /* 配置文件可能不存在 */ }
+      if (!disk || typeof disk !== 'object' || Array.isArray(disk)) disk = {};
+      disk.token = cfg.token;
+      disk.adminToken = cfg.adminToken;
+      disk.ban = cfg.ban;
+      fs.mkdirSync(path.dirname(cfg.configFile), { recursive: true });
+      fs.writeFileSync(cfg.configFile, `${JSON.stringify(disk, null, 2)}\n`, { mode: 0o600 });
+    } catch (err) {
+      log('保存封禁列表失败：', err.message);
+    }
   }
 
   loadState() {
@@ -566,6 +609,7 @@ class Hub {
     const joined = { v: V, op: 'joined', nonce: nonce(), member };
     for (const p of this.peers) if (p !== peer && p.id) p.send(joined);
     this.pushMembers();
+    this.event(`加入 ${id} since=${since}`);
     log(`成员加入 ${id} since=${since}`);
   }
 
@@ -672,40 +716,52 @@ class Hub {
     }
     peer.msgTimes.push(now);
 
+    if (to !== '*' && !this.members.has(to)) {
+      peer.sendError(404, 'target not found');
+      return;
+    }
+    // from 按连接身份覆写，忽略客户端自称的 from。
+    this.deliver(peer.id, { id, to, kind, text, image, actor, owner, ts: frame.ts, nonce: frame.nonce });
+  }
+
+  /** WebSocket 与 Web 面板共用的投递出口。 */
+  deliver(from, frame) {
     let targets;
-    if (to === '*') {
-      targets = [...this.members.values()].filter((p) => p !== peer);
+    if (frame.to === '*') {
+      targets = [...this.members.values()].filter((p) => p.id !== from);
     } else {
-      const target = this.members.get(to);
-      if (!target) {
-        peer.sendError(404, 'target not found');
-        return;
-      }
+      const target = this.members.get(frame.to);
+      if (!target) return { ok: false, code: 404 };
       targets = [target];
     }
 
     const seq = ++this.seq;
+    // 收信那头要显示「谁说的」：名字带上，否则对方只能看到一个 ID。
+    const sender = this.members.get(from);
     const out = {
       v: V,
       op: 'msg',
       nonce: typeof frame.nonce === 'string' ? frame.nonce : nonce(),
-      id,
+      id: frame.id,
       seq,
-      from: peer.id, // 按连接身份覆写，忽略客户端自称的 from
-      to,
-      kind,
-      ...(text !== undefined ? { text } : {}),
-      ...(image ? { image } : {}),
-      actor,
-      ...(owner ? { owner } : {}),
+      from,
+      ...(sender?.info?.name ? { name: sender.info.name } : {}),
+      to: frame.to,
+      kind: frame.kind,
+      ...(frame.text !== undefined ? { text: frame.text } : {}),
+      ...(frame.image ? { image: frame.image } : {}),
+      actor: frame.actor,
+      ...(frame.owner ? { owner: frame.owner } : {}),
       ts: frame.ts,
     };
     this.appendHistory(out);
-    if (!targets.length) return;
+    this.event(`消息 #${seq} ${frame.kind} ${frame.actor} → ${frame.to}`);
+    if (!targets.length) return { ok: true, seq, recipients: 0 };
 
-    const entry = { id, frame: out, recipients: new Set(targets), attempts: 0, timer: null };
+    const entry = { id: frame.id, frame: out, recipients: new Set(targets), attempts: 0, timer: null };
     for (const target of targets) target.send(out);
     this.schedule(entry);
+    return { ok: true, seq, recipients: targets.length };
   }
 
   schedule(entry) {
@@ -723,6 +779,7 @@ class Hub {
       }
       entry.attempts += 1;
       for (const p of entry.recipients) p.send(entry.frame);
+      this.event(`重发 ${entry.id.slice(0, 8)}… #${entry.attempts}`);
       log(`消息 ${entry.id.slice(0, 8)}… 重发 #${entry.attempts}`);
       this.schedule(entry);
     }, cfg.ackTimeoutMs);
@@ -754,6 +811,7 @@ class Hub {
       const left = { v: V, op: 'left', nonce: nonce(), id: peer.id, reason: peer.closeReason };
       for (const p of this.peers) if (p !== peer) p.send(left);
       this.pushMembers();
+      this.event(`离开 ${peer.id} (${peer.closeReason})`);
       log(`成员离开 ${peer.id} (${peer.closeReason})`);
     }
     for (const [id, entry] of this.pending) {
@@ -811,6 +869,15 @@ function bearer(req) {
 function httpAuth(req, res) {
   const token = bearer(req);
   if (!token || !safeEqual(token, cfg.token)) {
+    json(res, 401, { error: 'unauthorized' });
+    return false;
+  }
+  return true;
+}
+
+function adminAuth(req, res) {
+  const token = bearer(req);
+  if (!token || !safeEqual(token, cfg.adminToken)) {
     json(res, 401, { error: 'unauthorized' });
     return false;
   }
@@ -899,6 +966,7 @@ async function postBlob(req, res) {
     const meta = { mime, bytes: bytes.length };
     fs.writeFileSync(path.join(hub.blobDir, `${sha}.json`), JSON.stringify(meta));
     hub.blobs.set(sha, meta);
+    hub.event(`blob ${sha.slice(0, 12)}… ${bytes.length}B ${mime}`);
     log(`blob 入库 ${sha.slice(0, 12)}… ${bytes.length}B ${mime}`);
     json(res, 200, { sha256: sha, bytes: bytes.length });
   } catch (err) {
@@ -936,10 +1004,245 @@ function getBlob(req, res, pathname) {
   fs.createReadStream(bin).pipe(res);
 }
 
+/* ------------------------------------------------------------------ */
+/* Web 管理面板（非协议内容，默认只认回环地址）                         */
+/* ------------------------------------------------------------------ */
+
+function isLoopback(req) {
+  const remote = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  if (remote !== '127.0.0.1' && remote !== '::1') return false;
+  try {
+    const host = new URL(`http://${String(req.headers.host || '')}`).hostname;
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+function adminGuard(req, res) {
+  if (!cfg.adminLan && !isLoopback(req)) {
+    json(res, 403, { error: 'admin panel is loopback only' });
+    return false;
+  }
+  return adminAuth(req, res);
+}
+
+function readJsonBody(req, limit = 64 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    let settled = false;
+    req.on('data', (chunk) => {
+      if (settled) return;
+      size += chunk.length;
+      if (size > limit) {
+        settled = true;
+        reject(new HttpError(413, 'request body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+      } catch {
+        reject(new HttpError(400, 'body is not JSON'));
+      }
+    });
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
+  });
+}
+
+const ADMIN_PAGES = {
+  '/admin/': ['index.html', 'text/html; charset=utf-8'],
+  '/admin/index.html': ['index.html', 'text/html; charset=utf-8'],
+  '/admin/app.js': ['app.js', 'text/javascript; charset=utf-8'],
+  '/admin/style.css': ['style.css', 'text/css; charset=utf-8'],
+};
+
+function serveAdminPage(res, pathname) {
+  const page = ADMIN_PAGES[pathname];
+  if (!page) {
+    json(res, 404, { error: 'not found' });
+    return;
+  }
+  try {
+    const body = fs.readFileSync(path.join(HERE, 'web', page[0]));
+    res.writeHead(200, {
+      'content-type': page[1],
+      'content-length': body.length,
+      'cache-control': 'no-store',
+      'x-content-type-options': 'nosniff',
+    });
+    res.end(body);
+  } catch {
+    json(res, 404, { error: 'not found' });
+  }
+}
+
+function adminState() {
+  return {
+    v: V,
+    startedAt: new Date(hub.startedAt).toISOString(),
+    uptimeSec: Math.floor((Date.now() - hub.startedAt) / 1000),
+    port: server.address()?.port ?? cfg.port,
+    seq: hub.seq,
+    online: hub.members.size,
+    connections: hub.peers.size,
+    pending: hub.pending.size,
+    limits: { maxText: cfg.maxText, maxImage: cfg.maxImage, msgPerMin: cfg.msgPerMin },
+    chatToken: cfg.token,
+    adminToken: cfg.adminToken,
+    adminLan: cfg.adminLan,
+    membersPushMs: cfg.membersPushMs,
+    members: hub.memberList(),
+    messages: hub.history.slice(-30).reverse().map((r) => ({ ...r.frame, at: r.at })),
+    bans: [...cfg.ban],
+    events: hub.events.slice(-30).reverse(),
+  };
+}
+
+async function handleAdmin(req, res, pathname) {
+  // 静态页面不带口令也要能看到，否则浏览器直接吃 401 JSON，登录框永远出不来。
+  if (req.method === 'GET' && ADMIN_PAGES[pathname]) {
+    serveAdminPage(res, pathname);
+    return;
+  }
+
+  // 只有数据接口需要鉴权。
+  if (!adminGuard(req, res)) return;
+
+  if (req.method === 'GET' && pathname === '/admin/api/state') {
+    json(res, 200, adminState());
+    return;
+  }
+
+  let body;
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    json(res, err.status || 400, { error: err.message });
+    return;
+  }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    json(res, 400, { error: 'body is not an object' });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/admin/api/send') {
+    const from = body.from;
+    if (typeof from !== 'string' || !hub.members.has(from)) {
+      json(res, 400, { error: 'from must be an online Coo id' });
+      return;
+    }
+    const to = typeof body.to === 'string' && body.to ? body.to : '*';
+    const kind = body.kind === 'image' ? 'image' : 'text';
+    const actor = body.actor === 'coo' ? 'coo' : 'human';
+    const owner = typeof body.owner === 'string' ? body.owner.slice(0, 80) : '';
+    if (actor === 'human' && !owner) {
+      json(res, 400, { error: 'owner is required when actor=human' });
+      return;
+    }
+    let text;
+    let image;
+    if (kind === 'text') {
+      text = typeof body.text === 'string' ? body.text : '';
+      if (text.length > cfg.maxText) {
+        json(res, 413, { error: 'text too long' });
+        return;
+      }
+    } else {
+      const im = body.image;
+      if (!im || typeof im !== 'object' || Array.isArray(im)) {
+        json(res, 400, { error: 'missing image' });
+        return;
+      }
+      const mime = typeof im.mime === 'string' ? im.mime.toLowerCase() : '';
+      if (!MIME_RE.test(mime)) {
+        json(res, 400, { error: 'unsupported image mime' });
+        return;
+      }
+      if (typeof im.inline === 'string') {
+        const b64 = im.inline.replace(/\s+/g, '');
+        if (!B64_RE.test(b64) || Buffer.from(b64, 'base64').length > cfg.inlineMaxBytes) {
+          json(res, 413, { error: 'inline image too large or invalid' });
+          return;
+        }
+        image = { mime, inline: b64, bytes: Buffer.from(b64, 'base64').length };
+      } else {
+        const sha = typeof im.sha256 === 'string' ? im.sha256.toLowerCase() : '';
+        const bytes = Number(im.bytes);
+        if (!SHA_RE.test(sha) || !Number.isInteger(bytes) || bytes < 1 || bytes > cfg.maxImage) {
+          json(res, 400, { error: 'invalid image reference' });
+          return;
+        }
+        image = { sha256: sha, mime, bytes };
+      }
+      if (typeof body.text === 'string') text = body.text.slice(0, cfg.maxText);
+    }
+    const result = hub.deliver(from, {
+      id: crypto.randomUUID(),
+      to,
+      kind,
+      text,
+      image,
+      actor,
+      owner,
+      ts: new Date().toISOString(),
+    });
+    if (!result.ok) {
+      json(res, 404, { error: 'target not found' });
+      return;
+    }
+    json(res, 200, { ok: true, ...result });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/admin/api/ban') {
+    const id = body.id;
+    if (typeof id !== 'string' || !ID_RE.test(id)) {
+      json(res, 400, { error: 'invalid Coo id' });
+      return;
+    }
+    if (!cfg.ban.includes(id)) cfg.ban.push(id);
+    hub.saveBan();
+    hub.event(`封禁 ${id}`);
+    json(res, 200, { ok: true, bans: cfg.ban });
+    return;
+  }
+
+  if (req.method === 'POST' && pathname === '/admin/api/unban') {
+    const id = body.id;
+    if (typeof id !== 'string') {
+      json(res, 400, { error: 'invalid Coo id' });
+      return;
+    }
+    cfg.ban = cfg.ban.filter((item) => item !== id);
+    hub.saveBan();
+    hub.event(`解封 ${id}`);
+    json(res, 200, { ok: true, bans: cfg.ban });
+    return;
+  }
+
+  json(res, 404, { error: 'not found' });
+}
+
 async function handleHttp(req, res) {
   const url = new URL(req.url || '/', 'http://localhost');
   if (req.method === 'GET' && url.pathname === '/health') {
     json(res, 200, { ok: true, v: V });
+    return;
+  }
+  if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) {
+    await handleAdmin(req, res, url.pathname === '/admin' ? '/admin/' : url.pathname);
     return;
   }
   if (req.method === 'POST' && url.pathname === '/v1/blob') {
@@ -1030,7 +1333,7 @@ server.on('error', (err) => {
 server.listen(cfg.port, cfg.host, () => {
   const port = server.address().port;
   log(`Coolink Hub v${V} 已启动  http://${cfg.host}:${port}`);
-  log(`共享口令 ${mask(cfg.token)}   数据目录 ${cfg.dataDir}`);
+  log(`聊天口令 ${mask(cfg.token)}   管理口令 ${mask(cfg.adminToken)}   数据目录 ${cfg.dataDir}`);
   const ips = [];
   for (const list of Object.values(os.networkInterfaces())) {
     for (const item of list || []) {
@@ -1038,6 +1341,7 @@ server.listen(cfg.port, cfg.host, () => {
     }
   }
   for (const ip of new Set(ips)) log(`客户端填 ws://${ip}:${port}/v1/socket`);
+  log(`管理面板（仅本机） http://127.0.0.1:${port}/admin/`);
 });
 
 let stopping = false;
@@ -1047,6 +1351,7 @@ function stop() {
   log('正在关闭…');
   for (const peer of [...hub.peers]) peer.shutdown(1001);
   clearInterval(hub.sweeper);
+  clearInterval(hub.membersTimer);
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1000).unref();
 }
