@@ -1,0 +1,17 @@
+# 发布到 npm 时不要带的东西。
+#
+# 包 zip 和 npm publish 都会照 package.json 的 files 走，而 files 里有 server/，
+# 于是 `server/config.json`（共享口令、管理口令）和 `server/data/`（聊天记录、图片）
+# 会跟着包一起出门——装到别的机器上，那边的 hub 一启动用的就是你的口令。
+# files 里的 server 是源码，不是运行时状态。
+server/config.json
+server/data
+*.log
+
+# 开发用，不发布
+tests
+tools
+tsconfig.json
+vitest.config.ts
+pnpm-lock.yaml
+pnpm-workspace.yaml

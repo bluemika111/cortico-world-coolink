@@ -22,7 +22,7 @@ import type {
 } from 'cortico/core/types.ts';
 import { nowIso } from 'cortico/core/util.ts';
 import { chibiSvg } from './avatar.ts';
-import { COOLINK_CONFIG_GROUP, readAlign, readMode, readOverlayBottom, readOverlayScale, readPort, type CoolinkConfigSection } from './config.ts';
+import { COOLINK_CONFIG_GROUP, readAlign, readMode, readOverlayBottom, readOverlayScale, readPort, type CoolinkConfigSection, type CoolinkMode } from './config.ts';
 import { HubClient, type HubIncoming, type HubMember, type HubStatus } from './hub-client.ts';
 import { ChatLog, type ChatImageRef } from './history.ts';
 import { collectFingerprint, fingerprintSummary, lanAddresses, type HardwareFingerprint } from './identity.ts';
@@ -36,6 +36,7 @@ import {
   renderIncoming,
   renderJoined,
   renderLeft,
+  renderOwnerSent,
   renderSendReceipt,
   renderWhoami,
 } from './model-text.ts';
@@ -242,6 +243,8 @@ export class CoolinkWorld implements World {
   private hub: HubClient | null = null;
   private hubStatus: HubStatus = 'off';
   private hubDetail = '';
+  /** 起来时用的是哪种模式：配置改了但没重启时，面板要能把这话说出来。 */
+  private startedMode: CoolinkMode = 'broadcast';
   /** 服务端补发用的游标：已经收下的最大 seq。 */
   private hubSeq = 0;
   /** 桌宠那边的立绘：只借用，不复制。 */
@@ -341,6 +344,14 @@ export class CoolinkWorld implements World {
           description: zh ? '自己的身份、局域网里的 coo、备注和桌面立绘。' : 'Your identity, the Coos on the LAN, notes and the desktop sprites.',
           getMethods: ['state'],
         },
+        {
+          id: 'connect',
+          title: zh ? '连接' : 'Connection',
+          description: zh
+            ? '模式、服务端、端口、口令和自检——连不上时先看这一页。'
+            : 'Mode, hub, ports, secret and a self-check; look here first when nothing connects.',
+          getMethods: ['state', 'probe'],
+        },
       ],
       invoke: (panel, method, args) => this.panelInvoke(panel, method, args),
       promptDocs: [
@@ -395,6 +406,7 @@ export class CoolinkWorld implements World {
     this.hubSeq = readHubSeq(this.opts.dataDir);
 
     const mode = readMode(this.opts.cfg.mode);
+    this.startedMode = mode;
     // 换了模式，上一种模式认识的在线状态就失效了：广播模式没有成员表，
     // 服务模式也没有广播来给旧记录判超时，不清就会一直挂着「在线」。
     const keep: 'lan' | 'hub' = mode === 'service' ? 'hub' : 'lan';
@@ -616,7 +628,9 @@ export class CoolinkWorld implements World {
       {
         id: msg.id,
         from: msg.from,
-        name: msg.name,
+        // 老服务端转发时不带 name（只给 id），那样正文里就只剩一个 ID。
+        // 成员表里本来就有名字，回落到它，别让对面变成无名氏。
+        name: msg.name || this.peers.get(msg.from)?.name || '',
         sentAt: msg.sentAt,
         text: msg.text,
         image: msg.image,
@@ -651,15 +665,37 @@ export class CoolinkWorld implements World {
   private scheduleSweep(host: WorldHost): void {
     if (!this.running) return;
     this.timer = setTimeout(() => {
-      const dropped = this.peers.sweep();
+      const dropped = this.sweepDropped();
+      const hubDown = this.hubStatus !== 'online';
       for (const peer of dropped) {
-        void this.push('coolink.peer.left', renderLeft(peer, this.opts.timezone), { trigger: 'piggyback' });
+        // 服务端连着时她不会走到这里；走到就是服务端那边断了，别让她以为是对方关机。
+        const note = hubDown && peer.via === 'hub'
+          ? '和服务端连不上了，不一定是她走了，连回来会自己上线。'
+          : undefined;
+        void this.push('coolink.peer.left', renderLeft(peer, this.opts.timezone, note), { trigger: 'piggyback' });
       }
       // 顺手看一眼立绘墙的摆法：设置页改的是活配置，只有这里知道要重开窗口。
       this.syncOverlayPlace();
       this.scheduleSweep(host);
     }, SWEEP_MS);
     this.timer.unref?.();
+  }
+
+  /**
+   * 这一轮该把谁判成离线。
+   *
+   * 广播模式下每台机器每 5 秒喊一声，20 秒没动静就是真走了。
+   * 服务模式不一样：那边**没有广播**，谁在线由服务端的成员表说了算，而服务端只在
+   * 有人进出时才推一次 `members`——连着半小时没人进出，两个人好好在线，
+   * 本地却按「20 秒没广播」把她们全标成离线，而服务端还看着她们在。
+   *
+   * 所以服务端连着的时候，它的人一律不归本地计时器管；
+   * 一旦连不上（backoff / closed / 没配地址），才回落到本地超时——
+   * 总不能服务端关了一晚上，界面上还挂着几个「在线」。
+   */
+  private sweepDropped(): PeerRecord[] {
+    const hubOnline = this.hubStatus === 'online';
+    return this.peers.sweep((peer) => hubOnline && peer.via === 'hub');
   }
 
   private startedText(): string {
@@ -723,13 +759,15 @@ export class CoolinkWorld implements World {
         address,
         via,
       ).peer;
-    } else if (msg.name !== peer.name) {
+    } else if (msg.name !== peer.name && msg.name !== msg.from) {
+      // 名字回落成 ID（cleanName 在对方没报名字时会这么做）不代表人家改名叫 ID 了，
+      // 别让一条没带名字的消息把成员表里好好的名字冲掉。
       peer.name = msg.name;
     }
     this.peers.markOnline(peer.id);
 
     const image = msg.image ? await this.saveImage(msg) : null;
-    this.peers.bumpMessage(peer.id, msg.text || (msg.image ? '［图片］' : ''));
+    this.peers.bumpMessage(peer.id, msg.text || (msg.image ? '［图片］' : ''), 'in');
     this.history.add({
       id: msg.id,
       at: Date.parse(msg.sentAt) || this.clock(),
@@ -747,7 +785,15 @@ export class CoolinkWorld implements World {
     const blobs = msg.image
       ? [{ bytes: msg.image.bytes, mime: msg.image.mime, name: msg.image.name, fallbackText: `图片 ${msg.image.name}` }]
       : undefined;
-    await this.push(
+    /*
+     * 叫醒她这件事**不能拦在回执前面**。
+     *
+     * `wakeOnMessage` 打开时这一下是 flush，要等宿主那头把她手头这轮收干净才回来；
+     * 她正在回话的时候，这一等就是好几秒。而对面（尤其浏览器里那个聊天页）只等 6 秒，
+     * 于是消息明明已经写进历史、已经投进队列，发的人却看到「超时」，还会以为没发出去。
+     * 历史已经落盘了，回执就该立刻给；事件排队慢是宿主自己的节奏。
+     */
+    void this.push(
       msg.actor === 'human' ? 'coolink.owner' : 'coolink.message',
       text,
       { trigger: this.opts.cfg.wakeOnMessage ? 'flush' : 'piggyback' },
@@ -806,7 +852,7 @@ export class CoolinkWorld implements World {
     const imageRef = image ? { mime: image.mime, name: image.name, bytes: image.bytes } : null;
 
     const remember = (peer: PeerRecord, id: string): void => {
-      this.peers.bumpMessage(peer.id, text || '［图片］');
+      this.peers.bumpMessage(peer.id, text || '［图片］', 'out');
       this.history.add({
         id,
         at: this.clock(),
@@ -835,6 +881,7 @@ export class CoolinkWorld implements World {
           sent.push(peer);
           remember(peer, id);
         }
+        if (actor === 'human') this.reportOwnerSend(sent, text, image, broadcast);
       } else {
         for (const peer of targets) failures.push({ id: peer.id, reason: result.reason ?? '发送失败' });
       }
@@ -843,30 +890,68 @@ export class CoolinkWorld implements World {
     }
 
     const secret = this.opts.cfg.sharedSecret.trim();
-    for (const peer of targets) {
-      const wire: WireMessage = {
-        v: 1,
-        id: randomUUID(),
-        from: this.selfId,
-        name: this.selfName(),
-        sentAt: nowIso(this.opts.timezone),
-        ...(text ? { text } : {}),
-        ...(image
-          ? { image: { mime: image.mime, data: Buffer.from(image.bytes).toString('base64'), name: image.name } as WireImage }
-          : {}),
-        actor,
-        ...(actor === 'human' ? { owner: this.ownerName() } : {}),
-      };
-      const result = await sendMessage(peer, wire, secret);
-      if (result.ok) {
-        sent.push(peer);
-        remember(peer, wire.id);
-      } else {
-        failures.push({ id: peer.id, reason: result.reason ?? '发送失败' });
-      }
-    }
+    /*
+     * 并行发：这是一个一个人直连，串起来的话一个卡住（超时 + 重发）会拖住后面的，
+     * 广播三个人就可能等十几秒，聊天页那边看起来像卡死了。谁先回来算谁的。
+     */
+    await Promise.all(
+      targets.map(async (peer) => {
+        const wire: WireMessage = {
+          v: 1,
+          id: randomUUID(),
+          from: this.selfId,
+          name: this.selfName(),
+          sentAt: nowIso(this.opts.timezone),
+          ...(text ? { text } : {}),
+          ...(image
+            ? { image: { mime: image.mime, data: Buffer.from(image.bytes).toString('base64'), name: image.name } as WireImage }
+            : {}),
+          actor,
+          ...(actor === 'human' ? { owner: this.ownerName() } : {}),
+        };
+        const result = await sendMessage(peer, wire, secret);
+        if (result.ok) {
+          sent.push(peer);
+          remember(peer, wire.id);
+        } else {
+          failures.push({ id: peer.id, reason: result.reason ?? '发送失败' });
+        }
+      }),
+    );
+    if (actor === 'human') this.reportOwnerSend(sent, text, image, broadcast);
     this.scheduleSave();
     return { sent, failures };
+  }
+
+  /**
+   * 主人在聊天页上按的那一下，她本人是不在场的：消息挂着她的名义出门，
+   * 发起人却是别人。等对方回话时，她只能从半句话里猜刚才发生了什么。
+   *
+   * 所以发成功之后补一条给她：说了什么、发给谁、什么时候。走 `piggyback`
+   * ——这是背景，不是叫她立刻处理的事情，排队等下一轮就够了。
+   */
+  private reportOwnerSend(
+    sent: readonly PeerRecord[],
+    text: string,
+    image: OutgoingImage | null,
+    broadcast: boolean,
+  ): void {
+    // 老 config.json 里没有这个键：缺省当开，不能因为读不到就把功能关掉。
+    if (this.opts.cfg.reportOwnerMessage === false || !sent.length) return;
+    void this.push(
+      'coolink.owner.sent',
+      renderOwnerSent({
+        owner: this.ownerName(),
+        peers: sent,
+        text,
+        image: Boolean(image),
+        broadcast,
+        timezone: this.opts.timezone,
+        at: this.clock(),
+      }),
+      { trigger: 'piggyback' },
+      { origin: 'internal' },
+    );
   }
 
   private async saveOutgoingImage(image: OutgoingImage): Promise<ChatImageRef | null> {
@@ -1313,8 +1398,18 @@ export class CoolinkWorld implements World {
   // ---- 面板 ----
 
   private async panelInvoke(panel: string, method: string, args: unknown[]): Promise<unknown> {
-    if (panel !== 'status') throw new Error(`未知面板：${panel}`);
     const a = args[0] && typeof args[0] === 'object' ? (args[0] as Record<string, unknown>) : {};
+    if (panel === 'connect') {
+      if (method === 'state') return this.connectState();
+      if (method === 'probe') return this.connectProbe();
+      if (method === 'hub') {
+        if (!this.hub) return { ok: false, error: '现在是广播模式，没有服务端可连。' };
+        this.hub.reconnect();
+        return { ok: true };
+      }
+      throw new Error(`未知方法：${method}`);
+    }
+    if (panel !== 'status') throw new Error(`未知面板：${panel}`);
     if (method === 'state') return this.uiState();
     if (method === 'overlay') return this.uiSetOverlay(a.on);
     if (method === 'note') return this.uiSetNote(a.id, a.note);
@@ -1325,6 +1420,107 @@ export class CoolinkWorld implements World {
       return { ok: true };
     }
     throw new Error(`未知方法：${method}`);
+  }
+
+  /**
+   * 「连接」页要的东西：跟「互联」页不同，这里只关心**怎么连上**，
+   * 不掺聊天记录和立绘。口令只报「有没有」，不回明文——面板是浏览器里的页面。
+   */
+  private connectState(): unknown {
+    const cfg = this.opts.cfg;
+    const mode = readMode(cfg.mode);
+    const addresses = lanAddresses();
+    const lan = this.peers.list().filter((p) => p.via === 'lan').length;
+    const hub = this.peers.list().filter((p) => p.via === 'hub').length;
+    const hubUrl = String(cfg.hubUrl ?? '').trim();
+    return {
+      mode,
+      // 配置里改成了新模式、但还没重启时，这两个值不一样；面板要如实说出来
+      runningMode: this.startedMode,
+      self: {
+        id: this.selfId || '(启动中)',
+        name: this.selfName(),
+        owner: this.ownerName(),
+        address: addresses[0]?.address ?? '',
+        addresses,
+        port: this.httpPort,
+        configuredPort: readPort(cfg.port, 45872),
+        discoveryPort: this.discoveryPort,
+        configuredDiscoveryPort: readPort(cfg.discoveryPort, 45871),
+        listen: Boolean(this.server),
+      },
+      hub: {
+        status: this.hubStatus,
+        detail: this.hubDetail,
+        line: this.hubLine(),
+        url: hubUrl,
+        tokenSet: String(cfg.hubToken ?? '').trim() !== '',
+      },
+      lan: {
+        secretSet: String(cfg.sharedSecret ?? '').trim() !== '',
+        announce: cfg.announce !== false,
+        wakeOnMessage: cfg.wakeOnMessage !== false,
+        reportOwnerMessage: cfg.reportOwnerMessage !== false,
+      },
+      counts: { online: this.peers.online().length, lan, hub },
+      // 这些项改了要重启扩展才生效（端口在监听时就定死了，模式决定起哪套服务）。
+      // 面板照着它提示，别让人以为点了保存就已经换过去了。
+      needsRestart: ['mode', 'hubUrl', 'hubToken', 'port', 'discoveryPort'],
+    };
+  }
+
+  /**
+   * 自己查自己：防火墙拦了、绑定到了回环、端口被占，面板上都只有一句「连不上」。
+   * 这里按局域网地址回连自己一次，是这套设置里唯一能证明「别人打得进来」的办法。
+   */
+  private async connectProbe(): Promise<unknown> {
+    const checks: { name: string; ok: boolean; detail: string }[] = [];
+    const port = this.httpPort;
+    checks.push({
+      name: '聊天端口在听',
+      ok: Boolean(this.server) && port > 0,
+      detail: port > 0 ? `0.0.0.0:${port}` : '端口没起来（被占用或被防火墙拦下）',
+    });
+
+    if (port > 0) {
+      for (const { address } of lanAddresses().slice(0, 3)) {
+        try {
+          const res = await fetch(`http://${address}:${port}/coo/ping`, { signal: AbortSignal.timeout(1_500) });
+          const data = (await res.json()) as { id?: string };
+          checks.push({
+            name: `局域网可回连 ${address}`,
+            ok: Boolean(data.id),
+            detail: data.id ? `对方看到的是 ${data.id}` : '回包不正常',
+          });
+        } catch (err) {
+          checks.push({
+            name: `局域网可回连 ${address}`,
+            ok: false,
+            detail: err instanceof Error && err.name === 'TimeoutError'
+              ? '没人应答：多半是防火墙拦了这个端口'
+              : '连不上：这个网卡可能只对本机可见',
+          });
+        }
+      }
+    }
+
+    const mode = readMode(this.opts.cfg.mode);
+    if (mode === 'service') {
+      checks.push({
+        name: '服务端',
+        ok: this.hubStatus === 'online',
+        detail: this.hubLine(),
+      });
+    } else {
+      const peers = this.peers.online();
+      checks.push({
+        name: '局域网里的邻居',
+        ok: peers.length > 0,
+        detail: peers.length ? `${peers.length} 个在线` : '现在一个都没看见（发现端口不一致、或者没人开着互联）',
+      });
+    }
+
+    return { checks, at: nowIso(this.opts.timezone) };
   }
 
   private uiState(): unknown {
@@ -1402,6 +1598,7 @@ export class CoolinkWorld implements World {
       lastSeenText: peer.online ? '在线' : new Date(peer.lastSeen || 0).toLocaleString('zh-CN'),
       messages: peer.messages,
       lastText: peer.lastText,
+      lastDir: peer.lastDir,
       lastAt: peer.lastAt,
       avatarUrl: `/avatar/${encodeURIComponent(peer.id)}.svg`,
     };

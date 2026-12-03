@@ -61,6 +61,8 @@ export interface CoolinkConfigSection {
   announce: boolean;
   /** 收到消息就叫醒她；关着只排队。 */
   wakeOnMessage: boolean;
+  /** 主人在聊天页上以她的名义发出去的消息，也告诉她一声；关着她就只知道别人回了什么。 */
+  reportOwnerMessage: boolean;
   /** 启动时把立绘浮到桌面上。 */
   autoOverlay: boolean;
   /** 立绘墙贴左、居中还是贴右。 */
@@ -87,6 +89,7 @@ export const COOLINK_DEFAULTS: CoolinkConfigSection = {
   port: 45872,
   announce: true,
   wakeOnMessage: true,
+  reportOwnerMessage: true,
   autoOverlay: false,
   overlayAlign: 'center',
   overlayBottom: 0,
@@ -169,16 +172,25 @@ export const COOLINK_CONFIG_GROUP: ConfigGroup = {
         description: '开着时来消息立刻递给她；关着时只排队，等她下次活动时一并看到。',
         'x-hot': true,
       },
+      'worlds.coolink.reportOwnerMessage': {
+        type: 'boolean',
+        title: '上报主人消息',
+        description:
+          '主人在聊天页上以她的名义发出去的话，也递给她看一眼——不然对方回话时她不知道前因。开着不影响发送，只是多一条「我已经替你说过这个了」。',
+        'x-hot': true,
+      },
       'worlds.coolink.autoOverlay': {
         type: 'boolean',
         title: '启动时把立绘放到桌面',
-        description: '在屏幕底部铺一层透明立绘墙，每个在线的 coo 一个会动的立绘；鼠标能把她拎起来、甩出去。只在 Windows 上可用。',
+        description:
+          '在桌面上放一层透明立绘，每个在线的 coo 一个会动的人，能在整块屏幕上自己走；鼠标能把她拎起来、甩出去。只在 Windows 上可用。',
         'x-hot': true,
       },
       'worlds.coolink.overlayAlign': {
         type: 'string',
-        title: '立绘墙贴哪边',
-        description: '左、居中、还是贴右。改完几秒内立绘窗会自己重开，不用手动关。',
+        title: '立绘起手站哪边',
+        description:
+          '左、居中、还是贴右。她们能在整块屏幕上自己走，这只决定刚放下来时站在哪一片。改完几秒内立绘窗会自己重开。',
         enum: ['left', 'center', 'right'],
         'x-hot': true,
       },
@@ -193,7 +205,7 @@ export const COOLINK_CONFIG_GROUP: ConfigGroup = {
       'worlds.coolink.overlayScale': {
         type: 'number',
         title: '立绘大小',
-        description: '1 是原始大小，默认 0.62。调小一点她能在格子里走得更远——走道宽度减去身位，才是活动范围。',
+        description: '1 是原始大小，默认 0.62。她走的是整块屏幕，这一项只决定她多大。',
         minimum: OVERLAY_SCALE_MIN,
         maximum: OVERLAY_SCALE_MAX,
         'x-hot': true,

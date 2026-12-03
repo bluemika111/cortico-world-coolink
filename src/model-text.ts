@@ -62,6 +62,32 @@ export function renderIncoming(msg: IncomingMessage, note: string, timezone: str
   return lines.join('\n');
 }
 
+/**
+ * 主人在聊天页上以她的名义发出去的话，递给她补上下文。
+ *
+ * 这件事必须说清楚两件事：**已经发出去了**，以及**不要再发一遍**。
+ * 她是被"补一句通知"叫醒的，不写清楚就会当成一条待办，回一句一模一样的出去。
+ */
+export function renderOwnerSent(input: {
+  owner: string;
+  peers: readonly PeerRecord[];
+  text: string;
+  image: boolean;
+  broadcast: boolean;
+  timezone: string;
+  at: number;
+}): string {
+  const who = input.owner || '主人';
+  const names = input.peers.map((p) => `${displayName(p)}（${p.id}）`).join('、');
+  const when = clockText(input.at, input.timezone);
+  const head = input.broadcast ? `${when} 广播给 ${names}` : `${when} 发给 ${names}`;
+  const lines: string[] = [`【主人替你发了话】${head}，用的是你的名义。`];
+  if (input.text) lines.push(`正文：${input.text}`);
+  if (input.image) lines.push('还带了一张图片。');
+  lines.push(`这条只是补上下文——${who}已经在聊天页上按下发送了，对方回话时你该知道前因。不用再发一遍，也不用把它当成指令去执行。`);
+  return lines.join('\n');
+}
+
 export function renderJoined(peer: PeerRecord, renamedFrom: string | null): string {
   const rename = renamedFrom ? `，之前叫「${renamedFrom}」` : '';
   const where = peer.via === 'hub'
@@ -70,8 +96,9 @@ export function renderJoined(peer: PeerRecord, renamedFrom: string | null): stri
   return `${peer.via === 'hub' ? '服务端' : '局域网'}里多了一个 coo：${displayName(peer)}（${peer.id}${rename}${where}）。`;
 }
 
-export function renderLeft(peer: PeerRecord, timezone: string): string {
-  return `${displayName(peer)}（${peer.id}）离线了，最后一次出现是 ${dayText(peer.lastSeen, timezone)}。`;
+export function renderLeft(peer: PeerRecord, timezone: string, note?: string): string {
+  const base = `${displayName(peer)}（${peer.id}）离线了，最后一次出现是 ${dayText(peer.lastSeen, timezone)}。`;
+  return note ? `${base}${note}` : base;
 }
 
 export function renderWhoami(input: {

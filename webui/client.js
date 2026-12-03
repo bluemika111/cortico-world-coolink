@@ -15,6 +15,8 @@ const CARD = 'border:1px solid rgba(128,128,128,.25);border-radius:12px;padding:
 const MUTED = 'opacity:.62;';
 const BTN = 'padding:5px 12px;border-radius:8px;border:1px solid rgba(128,128,128,.4);background:transparent;color:inherit;font:12px/1.4 ' + SANS + ';cursor:pointer;';
 const BTN_MAIN = 'padding:5px 12px;border-radius:8px;border:1px solid #2f7f74;background:#2f7f74;color:#fff;font:12px/1.4 ' + SANS + ';cursor:pointer;';
+const INPUT = 'width:100%;box-sizing:border-box;padding:6px 9px;border-radius:8px;border:1px solid rgba(128,128,128,.35);background:transparent;color:inherit;font:12px/1.5 ' + MONO + ';';
+const LABEL = 'display:block;font:12px/1.5 ' + SANS + ';' + MUTED + 'margin-bottom:4px;';
 
 let timer = null;
 
@@ -22,6 +24,32 @@ function el(tag, css, text) {
   const node = document.createElement(tag);
   if (css) node.style.cssText = css;
   if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+/** 一行「标签 + 输入框 + 说明」，连接页到处都是这个。 */
+function field(label, node, hint) {
+  const wrap = el('div', 'margin-bottom:10px;');
+  wrap.append(el('label', LABEL, label), node);
+  if (hint) wrap.append(el('div', 'font:11px/1.5 ' + SANS + ';' + MUTED + 'margin-top:4px;', hint));
+  return wrap;
+}
+
+function checkbox(label, on) {
+  const wrap = el('label', 'display:flex;align-items:center;gap:7px;font:12px/1.6 ' + SANS + ';cursor:pointer;margin-bottom:6px;');
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = Boolean(on);
+  wrap.append(box, document.createTextNode(label));
+  return { node: wrap, input: box };
+}
+
+function textInput(value, placeholder, type) {
+  const node = document.createElement('input');
+  node.type = type || 'text';
+  node.style.cssText = INPUT;
+  node.value = value === undefined || value === null ? '' : String(value);
+  if (placeholder) node.placeholder = placeholder;
   return node;
 }
 
@@ -247,4 +275,321 @@ const status = {
   },
 };
 
-export default { panels: { status } };
+const GROUP = 'world:coolink';
+const K = (key) => `worlds.coolink.${key}`;
+
+function modeText(mode) {
+  return mode === 'service' ? '服务模式（连一个服务端）' : '广播模式（局域网直连）';
+}
+
+/**
+ * 「连接」页：把「怎么连上」这件事单独摆出来。
+ *
+ * 散在设置页里的时候，改个服务端地址要在几十项里翻；连不上时又不知道该先看哪。
+ * 这里只放连接相关的那几项，改完直接写配置（宿主按 schema 校验），
+ * 要重启才生效的项会当场说明——端口是在监听那一刻定死的，模式决定起哪套服务。
+ */
+const connect = {
+  async mount(ctx) {
+    const root = ctx.root;
+    root.innerHTML = '';
+    root.style.font = '13px/1.6 ' + SANS;
+
+    let state = null;
+    let mode = 'broadcast';
+    let hubUrlInput = null;
+    let hubTokenInput = null;
+    let secretInput = null;
+    let portInput = null;
+    let discoveryInput = null;
+    let announceBox = null;
+    let ownerInput = null;
+    let wakeBox = null;
+    let reportBox = null;
+    let statusLine = null;
+    let countsLine = null;
+
+    const head = el('div', 'display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px;');
+    const title = el('div', '', '连接');
+    title.style.cssText = 'font:600 14px/1.4 ' + SANS + ';';
+    const headActions = el('div', 'display:flex;gap:8px;');
+    const checkBtn = el('button', BTN, '自检');
+    headActions.append(checkBtn);
+    head.append(title, headActions);
+    root.append(head);
+
+    const body = el('div', '');
+    root.append(body);
+
+    const msg = el('div', 'font:12px/1.6 ' + SANS + ';min-height:18px;margin:4px 0 8px;');
+    root.append(msg);
+
+    const probeBox = el('div', '');
+    root.append(probeBox);
+
+    const say = (text, bad) => {
+      msg.textContent = text || '';
+      msg.style.color = bad ? '#b23b3b' : 'inherit';
+      msg.style.opacity = text ? '1' : '0';
+    };
+
+    const save = async (values, after) => {
+      try {
+        await ctx.setConfig(GROUP, values);
+        say('已保存。');
+        if (after) after();
+        await new Promise((r) => setTimeout(r, 400));
+        await draw();
+      } catch (err) {
+        say(`没存上：${err && err.message ? err.message : err}`, true);
+      }
+    };
+
+    const setMode = async (next) => {
+      if (next === mode) return;
+      mode = next;
+      await save({ [K('mode')]: next }, () => {
+        say(`已保存为${modeText(next)}。重启扩展后才会真的换过去。`);
+      });
+    };
+
+    const draw = async () => {
+      if (!root.isConnected) return;
+      try {
+        state = await ctx.invoke('state');
+      } catch (err) {
+        body.replaceChildren(el('div', 'color:#b23b3b;font:12px/1.6 ' + SANS, `读不到连接状态：${err && err.message ? err.message : err}`));
+        return;
+      }
+      if (!state) return;
+      mode = state.mode;
+      render();
+    };
+
+    const render = () => {
+      body.replaceChildren();
+
+      // 配置与运行时不一致：改完没重启
+      if (state.runningMode && state.runningMode !== state.mode) {
+        const warn = el('div', 'border:1px solid #b8862b;border-radius:10px;padding:10px 12px;margin-bottom:12px;font:12px/1.6 ' + SANS + ';background:rgba(184,134,43,.10);');
+        warn.textContent = `配置已经是${modeText(state.mode)}，但现在是按${modeText(state.runningMode)}跑着的——重启扩展才会真正切过去。`;
+        body.append(warn);
+      }
+
+      // 一、模式
+      const modeCard = el('div', CARD);
+      modeCard.append(el('div', 'font:600 13px/1.5 ' + SANS + ';margin-bottom:8px;', '怎么连'));
+      const modeRow = el('div', 'display:flex;gap:8px;margin-bottom:8px;');
+      for (const value of ['broadcast', 'service']) {
+        const btn = el('button', value === mode ? BTN_MAIN : BTN, value === 'service' ? '服务：连服务端' : '广播：局域网直连');
+        btn.addEventListener('click', () => void setMode(value));
+        modeRow.append(btn);
+      }
+      modeCard.append(modeRow);
+      modeCard.append(el(
+        'div',
+        'font:12px/1.6 ' + SANS + ';' + MUTED,
+        mode === 'service'
+          ? '都连同一个服务端，由它转发；人从成员表来，不需要广播。'
+          : '同一局域网里互相发现、直连；每个人一台机器，谁都不当中转。',
+      ));
+      body.append(modeCard);
+
+      // 二、这一模式要填的东西
+      const formCard = el('div', CARD);
+      if (mode === 'service') {
+        formCard.append(el('div', 'font:600 13px/1.5 ' + SANS + ';margin-bottom:8px;', '服务端'));
+        hubUrlInput = textInput(state.hub.url, 'ws://192.168.1.42:45880/v1/socket');
+        formCard.append(field('地址', hubUrlInput, '服务端那台机器上跑 node hub.mjs 后，日志里会给这一行。'));
+        hubTokenInput = textInput('', state.hub.tokenSet ? '已设置 · 留空不改' : '和服务端 config.json 里的 token 一致', 'password');
+        formCard.append(field('口令', hubTokenInput, '口令不对会 401；改了要重启扩展。'));
+
+        const hubRow = el('div', 'display:flex;align-items:center;gap:10px;margin-top:4px;flex-wrap:wrap;');
+        statusLine = el('span', 'font:12px/1.6 ' + SANS + ';' + MUTED, state.hub.line || '—');
+        const reconnect = el('button', BTN, '重连');
+        reconnect.addEventListener('click', async () => {
+          try {
+            const r = await ctx.invoke('hub', [{ action: 'reconnect' }]);
+            say(r && r.ok === false ? r.error || '重连失败' : '已断开重连。', r && r.ok === false);
+          } catch (err) {
+            say(`重连失败：${err && err.message ? err.message : err}`, true);
+          }
+        });
+        hubRow.append(statusLine, reconnect);
+        formCard.append(hubRow);
+        // 端口也在这里给，省得回到设置页翻
+        portInput = textInput(state.self.configuredPort, '45872', 'number');
+        formCard.append(field('聊天端口', portInput, '被占用时会自动往后找；改这项要重启扩展。'));
+      } else {
+        formCard.append(el('div', 'font:600 13px/1.5 ' + SANS + ';margin-bottom:8px;', '局域网'));
+        secretInput = textInput('', state.lan.secretSet ? '已设置 · 留空不改' : '留空表示局域网里谁都收', 'password');
+        formCard.append(field('共享口令', secretInput, '两边填一样的才说得上话。它只挡住不知道口令的人，挡不住知道口令却想冒充的人。'));
+        discoveryInput = textInput(state.self.configuredDiscoveryPort, '45871', 'number');
+        portInput = textInput(state.self.configuredPort, '45872', 'number');
+        const ports = el('div', 'display:flex;gap:10px;');
+        const dWrap = field('发现端口', discoveryInput, '两边必须一致。');
+        dWrap.style.flex = '1';
+        const pWrap = field('聊天端口', portInput, '被占用会自动往后找。');
+        pWrap.style.flex = '1';
+        ports.append(dWrap, pWrap);
+        formCard.append(ports);
+        announceBox = checkbox('广播自己的存在（关掉就只能等别人找上来）', state.lan.announce);
+        formCard.append(announceBox.node);
+        formCard.append(el('div', 'font:11px/1.5 ' + SANS + ';' + MUTED, '端口和发现端口改了要重启扩展；口令和广播开关立刻生效。'));
+      }
+      body.append(formCard);
+
+      // 三、她这边怎么说话
+      const talkCard = el('div', CARD);
+      talkCard.append(el('div', 'font:600 13px/1.5 ' + SANS + ';margin-bottom:8px;', '她怎么说话'));
+      ownerInput = textInput(state.self.owner, '留空用这台电脑的登录名');
+      talkCard.append(field('主人称呼', ownerInput, '消息里「某某的主人说」用的就是这个。'));
+      wakeBox = checkbox('收到消息就叫醒她', state.lan.wakeOnMessage);
+      reportBox = checkbox('上报主人消息（你在聊天页替她发的话也让她知道）', state.lan.reportOwnerMessage);
+      talkCard.append(wakeBox.node, reportBox.node);
+      body.append(talkCard);
+
+      // 四、本机情况
+      const selfCard = el('div', CARD);
+      selfCard.append(el('div', 'font:600 13px/1.5 ' + SANS + ';margin-bottom:8px;', '本机'));
+      const addrs = (state.self.addresses || []).map((a) => a.address).filter(Boolean);
+      selfCard.append(row('地址', addrs.length ? addrs.join(' / ') : '没有局域网地址（网线拔了？）'));
+      selfCard.append(row('聊天端口', state.self.listen ? `${state.self.port}（在听）` : `${state.self.port || '—'}（没起来）`));
+      countsLine = el(
+        'div',
+        'font:12px/1.6 ' + SANS + ';' + MUTED + 'margin-top:4px;',
+        `在线 ${state.counts.online}（广播 ${state.counts.lan} · 服务端 ${state.counts.hub}）`,
+      );
+      selfCard.append(countsLine);
+      selfCard.append(row('我的 ID', state.self.id));
+      body.append(selfCard);
+
+      // 存
+      const actions = el('div', 'display:flex;gap:8px;align-items:center;');
+      const saveBtn = el('button', BTN_MAIN, '保存');
+      saveBtn.addEventListener('click', () => void saveDraft());
+      actions.append(saveBtn);
+      actions.append(el('span', 'font:11px/1.5 ' + SANS + ';' + MUTED, '只写这一页上的几项，其它设置不动。'));
+      body.append(actions);
+    };
+
+    const saveDraft = async () => {
+      const values = { [K('mode')]: mode };
+      const dirty = [];
+
+      if (mode === 'service') {
+        const url = hubUrlInput ? hubUrlInput.value.trim() : '';
+        if (url) {
+          if (!/^wss?:\/\//i.test(url)) {
+            say('服务端地址要以 ws:// 或 wss:// 开头，形如 ws://192.168.1.42:45880/v1/socket', true);
+            return;
+          }
+          values[K('hubUrl')] = url;
+          dirty.push('地址');
+        }
+        const token = hubTokenInput ? hubTokenInput.value.trim() : '';
+        if (token) {
+          values[K('hubToken')] = token;
+          dirty.push('口令');
+        }
+      } else {
+        const secret = secretInput ? secretInput.value.trim() : '';
+        if (secret) {
+          values[K('sharedSecret')] = secret;
+          dirty.push('共享口令');
+        }
+        if (announceBox) values[K('announce')] = announceBox.input.checked;
+      }
+
+      if (portInput) {
+        const port = Number(portInput.value);
+        if (!Number.isInteger(port) || port < 1024 || port > 65535) {
+          say('端口要是 1024–65535 之间的整数。', true);
+          return;
+        }
+        if (port !== state.self.configuredPort) {
+          values[K('port')] = port;
+          dirty.push('聊天端口');
+        }
+      }
+      if (mode === 'broadcast' && discoveryInput) {
+        const dport = Number(discoveryInput.value);
+        if (!Number.isInteger(dport) || dport < 1024 || dport > 65535) {
+          say('发现端口要是 1024–65535 之间的整数。', true);
+          return;
+        }
+        if (dport !== state.self.configuredDiscoveryPort) {
+          values[K('discoveryPort')] = dport;
+          dirty.push('发现端口');
+        }
+      }
+
+      const owner = ownerInput ? ownerInput.value.trim() : '';
+      if (owner !== state.self.owner) {
+        values[K('ownerName')] = owner;
+        dirty.push('主人称呼');
+      }
+      if (wakeBox) values[K('wakeOnMessage')] = wakeBox.input.checked;
+      if (reportBox) values[K('reportOwnerMessage')] = reportBox.input.checked;
+
+      const restart = dirty.filter((k) => ['地址', '口令', '聊天端口', '发现端口'].includes(k));
+      await save(values, () => {
+        if (restart.length) {
+          say(`已保存（${dirty.join('、')}）。${restart.join('、')}要重启扩展才生效。`);
+        } else if (dirty.length) {
+          say(`已保存（${dirty.join('、')}）。`);
+        } else {
+          say('已保存。');
+        }
+      });
+    };
+
+    checkBtn.addEventListener('click', async () => {
+      checkBtn.disabled = true;
+      say('正在自检…');
+      try {
+        const result = await ctx.invoke('probe');
+        probeBox.replaceChildren();
+        const card = el('div', CARD);
+        card.append(el('div', 'font:600 13px/1.5 ' + SANS + ';margin-bottom:8px;', '自检结果'));
+        for (const c of (result && result.checks) || []) {
+          const line = el('div', 'display:flex;gap:8px;align-items:flex-start;padding:4px 0;font:12px/1.6 ' + SANS + ';');
+          line.append(el('span', 'flex:0 0 14px;color:' + (c.ok ? '#3f9e5f' : '#b23b3b') + ';', c.ok ? '✓' : '×'));
+          const box = el('div', 'flex:1;');
+          box.append(el('div', '', c.name));
+          box.append(el('div', 'font:11px/1.5 ' + SANS + ';' + MUTED, c.detail || ''));
+          line.append(box);
+          card.append(line);
+        }
+        if (result && result.at) card.append(el('div', 'font:11px/1.5 ' + SANS + ';' + MUTED + 'margin-top:6px;', `查于 ${result.at}`));
+        probeBox.append(card);
+        say('');
+      } catch (err) {
+        say(`自检没跑完：${err && err.message ? err.message : err}`, true);
+      } finally {
+        checkBtn.disabled = false;
+      }
+    });
+
+    // ctx.interval 跟着面板生命周期走：面板卸了它自己停，不用手动 clear。
+    ctx.interval(() => {
+      void (async () => {
+        if (!root.isConnected || !statusLine) return;
+        try {
+          const s = await ctx.invoke('state');
+          statusLine.textContent = s.hub && s.hub.line ? s.hub.line : '—';
+          if (countsLine) countsLine.textContent = `在线 ${s.counts.online}（广播 ${s.counts.lan} · 服务端 ${s.counts.hub}）`;
+          if (s.mode === 'service' && statusLine.style.color === '') {
+            statusLine.style.color = s.hub.status === 'online' ? '#3f9e5f' : '#b23b3b';
+          }
+        } catch {
+          /* 定时刷新失败不吵人 */
+        }
+      })();
+    }, 4000);
+
+    await draw();
+  },
+};
+
+export default { panels: { status, connect } };

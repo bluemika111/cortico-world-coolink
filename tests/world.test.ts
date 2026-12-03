@@ -24,6 +24,33 @@ async function fetchJson(url: string): Promise<unknown> {
   return res.json();
 }
 
+/** 一个只会回执的对端：收下 POST 立刻 200，方便测「发出去了」之后的事。 */
+async function echoPeer(): Promise<{ port: number; close: () => Promise<void> }> {
+  const server: Server = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const port = (server.address() as { port: number }).port;
+  return {
+    port,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+/** 从聊天页那个接口发一句，走的是和浏览器一样的那条路。 */
+async function panelSend(httpPort: number, body: Record<string, unknown>): Promise<{ status: number; json: { ok?: boolean } }> {
+  const res = await fetch(`http://127.0.0.1:${httpPort}/api/send`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  return { status: res.status, json: (await res.json()) as { ok?: boolean } };
+}
+
 let dataDir = '';
 let world: CoolinkWorld | null = null;
 let host: FakeHost;
@@ -248,6 +275,162 @@ describe('World 接线', () => {
     await new Promise<void>((resolve) => peer.close(() => resolve()));
   });
 
+  it('主人在聊天页发的那句，也补一条给她当上下文', async () => {
+    const peer = await echoPeer();
+    // 老 config.json 里还没有这个键：缺省就该是开着的
+    const made = make({ ownerName: '阿岚', reportOwnerMessage: undefined as unknown as boolean });
+    world = made.world;
+    await world.start(host.asHost());
+    made.internals.peers.observe(
+      { t: 'hi', v: 1, id: 'COO-CCCCC-CCCCC', name: '小海', port: peer.port, instance: 'z', avatar: false, secret: false },
+      '127.0.0.1',
+    );
+
+    const res = await panelSend(made.internals.httpPort, { target: 'COO-CCCCC-CCCCC', text: '在吗，帮我看一下那个开关' });
+    expect(res.status).toBe(200);
+    expect(res.json.ok).toBe(true);
+
+    // 消息本身是主人以她的名义发的：历史里 outgoing，但发起人是 human
+    expect(made.internals.history.list(10).some((r) => r.text === '在吗，帮我看一下那个开关' && r.outgoing)).toBe(true);
+
+    const report = host.events.find((e) => e.type === 'coolink.owner.sent');
+    expect(report).toBeTruthy();
+    expect(report!.text).toContain('主人替你发了话');
+    expect(report!.text).toContain('小海');
+    expect(report!.text).toContain('在吗，帮我看一下那个开关');
+    // 得说清楚已经发出去了，不然她会当成待办再发一遍
+    expect(report!.text).toContain('不用再发一遍');
+    // 补上下文的东西，别打断她正在做的事
+    expect(host.pushOpts[host.events.indexOf(report!)]?.trigger).toBe('piggyback');
+
+    await peer.close();
+  });
+
+  it('关掉上报主人消息，就只剩别人回的话', async () => {
+    const peer = await echoPeer();
+    const made = make({ reportOwnerMessage: false });
+    world = made.world;
+    await world.start(host.asHost());
+    made.internals.peers.observe(
+      { t: 'hi', v: 1, id: 'COO-DDDDD-DDDDD', name: '小海', port: peer.port, instance: 'z', avatar: false, secret: false },
+      '127.0.0.1',
+    );
+
+    const res = await panelSend(made.internals.httpPort, { target: 'COO-DDDDD-DDDDD', text: '还是发出去了' });
+    expect(res.json.ok).toBe(true);
+    expect(made.internals.history.list(10).some((r) => r.text === '还是发出去了' && r.outgoing)).toBe(true);
+    expect(host.events.some((e) => e.type === 'coolink.owner.sent')).toBe(false);
+
+    await peer.close();
+  });
+
+  it('她自己用工具发的话不重复上报', async () => {
+    const peer = await echoPeer();
+    const made = make();
+    world = made.world;
+    await world.start(host.asHost());
+    made.internals.peers.observe(
+      { t: 'hi', v: 1, id: 'COO-EEEEE-EEEEE', name: '小海', port: peer.port, instance: 'z', avatar: false, secret: false },
+      '127.0.0.1',
+    );
+
+    await world.tools().find((t) => t.name === 'coolink_send')!.handler({ target: '小海', text: '我自己说的' }, {} as never);
+    // 她说的话她自己知道，再补一条等于把她的上下文灌成复读
+    expect(host.events.some((e) => e.type === 'coolink.owner.sent')).toBe(false);
+
+    await peer.close();
+  });
+
+  it('服务模式：服务端连着时，安静再久也不算掉线', async () => {
+    const made = make();
+    world = made.world;
+    await world.start(host.asHost());
+    const id = 'COO-FFFFF-FFFFF';
+    // 服务端成员表里的人：没有 UDP 广播，地址是服务端的
+    made.internals.peers.observe(
+      { t: 'hi', v: 1, id, name: '小鲸鱼', port: 0, instance: 'h', avatar: false, secret: false },
+      'hub.local:45880',
+      'hub',
+    );
+    const inner = world as unknown as { hubStatus: string; sweepDropped: () => Array<{ id: string }> };
+    inner.hubStatus = 'online';
+    // 一小时没人进出：服务端只在有人进出时推名单，人可以一直在
+    made.internals.peers.get(id)!.lastSeen = Date.now() - 3_600_000;
+    expect(inner.sweepDropped()).toHaveLength(0);
+    expect(made.internals.peers.get(id)?.online).toBe(true);
+
+    // 服务端断了：本地兜底，不能一晚上都挂着「在线」
+    inner.hubStatus = 'backoff';
+    expect(inner.sweepDropped().map((p) => p.id)).toEqual([id]);
+    expect(made.internals.peers.get(id)?.online).toBe(false);
+  });
+
+  it('服务模式：服务端转发没带名字时，用成员表里的补上', async () => {
+    const made = make();
+    world = made.world;
+    await world.start(host.asHost());
+    const id = 'COO-HHHHH-HHHHH';
+    made.internals.peers.observe(
+      { t: 'hi', v: 1, id, name: '小鲸鱼', port: 0, instance: 'h', avatar: false, secret: false },
+      'hub.local:45880',
+      'hub',
+    );
+    // 0.3.11 及更早的服务端转发时只给 id，不给 name
+    const inner = world as unknown as { onHubMessage: (m: unknown) => Promise<void> };
+    await inner.onHubMessage({
+      id: 'hub-1',
+      from: id,
+      name: '',
+      to: '*',
+      text: '在吗',
+      actor: 'coo',
+      owner: '',
+      sentAt: new Date().toISOString(),
+      image: null,
+    });
+    const event = host.events.find((e) => e.type === 'coolink.message')!;
+    expect(event.text).toContain('小鲸鱼');
+    // 别顺手把成员表里的名字也清成空
+    expect(made.internals.peers.get(id)?.name).toBe('小鲸鱼');
+  });
+
+  it('连接页：状态够用，但不回口令明文', async () => {
+    const made = make({ mode: 'service', hubUrl: 'ws://127.0.0.1:9/v1/socket', hubToken: 'secret-token-abc' });
+    world = made.world;
+    await world.start(host.asHost());
+
+    const decl = (world as unknown as { webUi: (l?: string) => { panels: Array<{ id: string }> } }).webUi('zh');
+    expect(decl.panels.map((p) => p.id)).toEqual(['status', 'connect']);
+
+    const invoke = (world as unknown as {
+      panelInvoke: (panel: string, method: string, args: unknown[]) => Promise<unknown>;
+    }).panelInvoke;
+    const state = (await invoke.call(world, 'connect', 'state', [])) as Record<string, any>;
+
+    expect(state.mode).toBe('service');
+    expect(state.runningMode).toBe('service');
+    expect(state.hub.url).toBe('ws://127.0.0.1:9/v1/socket');
+    // 面板是浏览器里的页面：只告诉「设没设」，别把口令原样送出去
+    expect(state.hub.tokenSet).toBe(true);
+    expect(JSON.stringify(state)).not.toContain('secret-token-abc');
+    expect(state.self.configuredPort).toBeGreaterThan(0);
+    expect(state.needsRestart).toContain('hubUrl');
+  });
+
+  it('改了模式还没重启时，连接页会说出来', async () => {
+    const made = make();
+    world = made.world;
+    await world.start(host.asHost());
+    // 宿主写配置后 cfg 是活引用：模式立刻变，但服务是按广播模式起的
+    (made.world as unknown as { opts: { cfg: CoolinkConfigSection } }).opts.cfg.mode = 'service';
+    const invoke = (world as unknown as {
+      panelInvoke: (panel: string, method: string, args: unknown[]) => Promise<unknown>;
+    }).panelInvoke;
+    const state = (await invoke.call(world, 'connect', 'state', [])) as Record<string, any>;
+    expect(state.mode).toBe('service');
+    expect(state.runningMode).toBe('broadcast');
+  });
+
   it('同一来源一分钟超过 40 条就挡回去', async () => {
     const made = make();
     world = made.world;
@@ -314,6 +497,43 @@ describe('World 接线', () => {
       });
     }
     expect(host.events.filter((e) => e.type === 'coolink.message')).toHaveLength(1);
+  });
+
+  it('她正忙时回执照旧立刻给，不把对面拖成超时', async () => {
+    const made = make();
+    world = made.world;
+    await world.start(host.asHost());
+
+    /*
+     * 让宿主卡住：pushEvent 一直不返回，模拟她正在回话、`flush` 排不进去。
+     * 以前 `ingest` 是 await 这一下的，于是对面的 POST 要等到她忙完才拿到回执，
+     * 6 秒一到对面就报「超时」——消息明明已经收下了。现在回执只等落盘。
+     */
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const real = host.pushEvent.bind(host);
+    host.pushEvent = async (e, opts) => {
+      await gate;
+      return real(e, opts);
+    };
+
+    const began = Date.now();
+    const res = await fetch(`http://127.0.0.1:${made.internals.httpPort}/coo/message`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ v: 1, id: 'busy-1', from: 'COO-FFFFF-FFFFF', name: '小忙', text: '在吗' }),
+    });
+    expect(res.status).toBe(200);
+    expect(Date.now() - began).toBeLessThan(1_000);
+    // 历史已经落下，事件还排在门口：这就是「收到了但还没叫醒她」
+    expect(made.internals.history.list(10).some((r) => r.text === '在吗')).toBe(true);
+    expect(host.events.some((e) => e.type === 'coolink.message')).toBe(false);
+
+    release();
+    await new Promise<void>((r) => setTimeout(r, 10));
+    expect(host.events.some((e) => e.type === 'coolink.message')).toBe(true);
   });
 
   it('关掉「收到就叫醒」后只排队', async () => {
