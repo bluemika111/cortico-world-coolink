@@ -11,19 +11,24 @@
  */
 
 /**
- * 一格画布：`STAGE_UNIT` 是立绘包的坐标系，S 是 1 单位多少像素。
+ * 舞台就是整个工作区。
  *
- * 活动范围是桌宠那套身体自己算的：`minX = 104*S+8`，`maxX = W - 104*S - 8`
- * （104 是髋部中心，也就是身位的一半）。所以走道 = W - 208*S - 16。
- * 以前 W=210、S=0.9：210 - 187.2 - 16 = **6.8 像素**，看起来就是站着原地抖。
- * 现在 W 按身位的 1.9 倍给，S 默认 0.62：302 - 129 - 16 ≈ 157 像素，够她来回走。
+ * 她的活动范围由桌宠那套身体自己算：`minX = 104*S+8`、`maxX = W - 104*S - 8`
+ * （104 是髋部中心，也就是身位的一半）。所以**给它多宽，她就能走多远**。
+ * 以前一人一格 302 像素，扣掉两边身位，走道只剩 157 像素，看起来就是站着原地蹭；
+ * 现在整块屏幕都是她的：W 交给帧，她自己从屏幕最左边走到最右边，和在她自己那扇窗里一样。
+ *
+ * 页面因此只做三件事：找到桌宠、把整块屏幕交给它、每帧喂时间。
+ * 走路、被拎起来、被抛出去、撞墙、落地，全是帧里那套身体的事（`web/kit/body.js`）。
  */
 const STAGE_UNIT = 256;
 const SCALE_MIN = 0.3;
 const SCALE_MAX = 1.2;
 const SCALE_DEFAULT = 0.62;
-/** 一格的宽度是身位的几倍；多出来的部分全是走道。 */
-const WALK_ROOM = 1.9;
+/** 名字牌多高：她脚底下这一条留给牌子，所以她是踩在离底边这么高的地方。 */
+const PLATE_H = 52;
+/** 名字牌多宽：跟着她的脚走，贴到屏幕边就停住。 */
+const PLATE_W = 224;
 /**
  * 兜底形象：DeepSeek 大肥鱼，女仆装。
  * 只在「对方没报立绘」或者「本地没有那套包/配色」时用，绝不按 ID 猜——
@@ -34,6 +39,18 @@ const DEFAULT_SCHEME = 'deepseek-maid';
 /** 状态刷新间隔。立绘本身是每帧自己在动，这里只管增减人。 */
 const POLL_MS = 3000;
 /**
+ * 刚说过话的那一阵刷新得勤一点。
+ *
+ * 3 秒一轮是给「谁上线了」用的，拿来显示聊天太钝：对方说完一句，你得盯着屏幕等三秒
+ * 才看见气泡。所以最近一分钟内有过往来就改成 1.2 秒一轮——只在有人聊天时费这点 IPC，
+ * 安静的时候还是 3 秒。
+ */
+const POLL_FAST_MS = 1200;
+/** 气泡挂多久。够看完一句话，又不至于一直糊在桌上。 */
+const BUBBLE_MS = 9000;
+/** 多长时间以内的消息才算「新到的」。比这更旧的不冒泡：重开窗口时不该把陈年旧话再演一遍。 */
+const BUBBLE_FRESH_MS = 30_000;
+/**
  * 最多同时开几个真立绘。每帧都是一整套 WebGL 身体加贴图，桌宠那边一个请求要几百毫秒到几秒，
  * 一屏开十几个会把机器拖住、而且大部分帧半天才 ready。多出来的先用头像占位。
  * 没有显卡加速（虚拟机、驱动被拉黑）时走 SwiftShader，全靠 CPU。
@@ -41,60 +58,76 @@ const POLL_MS = 3000;
 const MAX_FIGURES = Math.max(1, Number(new URLSearchParams(location.search).get('max')) || 4);
 
 /**
- * 拎起来、抛出去、掉回来。
+ * 拎起来、抛出去、掉回来——这三件事**不在这一页做**。
  *
- * 这些数字抄自桌宠的身体（`web/kit/body.js`）：重力 2300 像素/秒²，落地反弹留三成，
- * 撞到屏幕顶也只留三成。窗口本身是铺满工作区、`movable: false`、鼠标穿透的，动不了；
- * 能动的是格子在页面里挪——效果和她自己那扇窗一样：从最左边拖到最右边，往上一甩，飞起来再掉回去。
+ * 页面只把光标位置转给帧（`pointer` 的 down / move / up）。帧里那套身体认得这套：
+ * 按在她身上、移动超过 6 像素就由她自己抓起来（抓后颈），撒手时用最近 110 毫秒的采样
+ * 算出速度，带着速度飞出去，重力和墙面反弹也在它自己那儿算。
+ * 所以要想让她「像自己的 coo 一样」满屏跑，唯一要做的是把舞台给成整块屏幕——
+ * 舞台有多宽，她的 `minX`/`maxX` 就有多开，抛出去也飞得满屏。
  *
  * 鼠标穿透要「借」：窗口平时把点击放给下面，只有光标落到她身上，这一页才通过 `petHost`
  * 向窗口要一下鼠标（租约 1.5 秒，光标每 100 毫秒上报一次，每次上报都续租）。
  */
-const GRAVITY = 2300;
-const BOUNCE = 0.3;
-const FLOOR_FRICTION = 0.72;
-const MAX_VX = 1800;
-const MAX_VY = 1400;
-/** 贴着左右边时至少留这么多像素在屏幕里。 */
-const EDGE_PAD = 16;
 const petHost = typeof window.petHost === 'object' && window.petHost ? window.petHost : null;
 
 const params = new URLSearchParams(location.search);
 const SCALE = Math.min(SCALE_MAX, Math.max(SCALE_MIN, Number(params.get('scale')) || SCALE_DEFAULT));
-/** 舞台的像素高度；人和地面都按它算，不能和 CSS 的 --stage-h 对不上。 */
-const STAGE_H = Math.round(STAGE_UNIT * SCALE);
-/** 一格多宽：身位 + 走道。窗宽放不下时 flex 会换行，不改逻辑。 */
-const CARD_W = Math.round(STAGE_H * WALK_ROOM);
+/** 她的身位高度：一个立绘单位多少像素，就是多少个像素高。 */
+const FIG_H = Math.round(STAGE_UNIT * SCALE);
 /** 这一扇窗的号，由插件写在地址上；`/api/state` 里那个对不上就说明我不是当前那扇窗了。 */
 const SID = params.get('sid') || '';
 const ALIGN = params.get('align') === 'left' || params.get('align') === 'right' ? params.get('align') : 'center';
 const BOTTOM = Math.max(0, Math.round(Number(params.get('bottom')) || 0));
-
-/** 把算出来的尺寸交给 CSS：舞台高、格子宽、整排离底多高、贴哪边。 */
-function applyPlace() {
-  const root = document.documentElement.style;
-  root.setProperty('--fig-scale', String(SCALE));
-  root.setProperty('--card-w', `${CARD_W}px`);
-  root.setProperty('--stage-h', `${STAGE_H}px`);
-  root.setProperty('--wall-bottom', `${BOTTOM}px`);
-  document.body.dataset.align = ALIGN;
-}
-applyPlace();
+/**
+ * `?still=1`：让她们站着别动，按均匀间隔站好。
+ * 只在拍文档配图、看姿态时用——平时她们是满屏自己走的。
+ */
+const STILL = params.get('still') === '1';
 
 const wall = document.getElementById('wall');
 const empty = document.getElementById('empty');
 /** 桌面立绘窗要透明：`?bare=1` 去掉背景，浏览器里直接打开时留着。 */
 if (new URLSearchParams(location.search).has('bare')) document.body.dataset.bare = '';
 
+/**
+ * 舞台有多大：整块工作区，脚底下留出名字牌那一条。
+ *
+ * 帧收到的 `W` / `H` / `floorY` 都是像素，和桌宠自己传 `innerWidth` / `innerHeight` 一个量纲。
+ * `W` 就是她能走的那条走廊——这里给的是屏幕宽度，所以她能从最左边走到最右边。
+ */
+function stageBox() {
+  const W = Math.max(320, Math.round(wall.clientWidth || window.innerWidth || 0));
+  const H = Math.max(200, Math.round(wall.clientHeight || window.innerHeight || 0));
+  // `#wall` 自己已经抬到任务栏上面去了（`--wall-bottom`），这里只留出名字牌那一条
+  return { W, H, floorY: Math.round(H - PLATE_H - 8), S: SCALE };
+}
+let view = stageBox();
+
+/** 把尺寸交给 CSS：身位高、名字牌多宽多高、整排离底多高。 */
+function applyPlace() {
+  view = stageBox();
+  const root = document.documentElement.style;
+  root.setProperty('--fig-scale', String(SCALE));
+  root.setProperty('--fig-h', `${FIG_H}px`);
+  root.setProperty('--plate-w', `${PLATE_W}px`);
+  root.setProperty('--plate-h', `${PLATE_H}px`);
+  root.setProperty('--wall-bottom', `${BOTTOM}px`);
+  document.body.dataset.align = ALIGN;
+}
+applyPlace();
+
 /** 一个 coo 的立绘：一帧一帧喂时间，直到它被移除。 */
 class Sprite {
-  constructor(peerId, host, pack, scheme, stage, card) {
+  constructor(peerId, host, pack, scheme, stage, card, startX) {
     this.peerId = peerId;
     this.host = host;
     this.pack = pack;
     this.scheme = scheme;
     this.stage = stage;
     this.card = card;
+    /** 她落下来时站的那条线（舞台像素）；工作区变宽变窄时按比例留住。 */
+    this.startX = startX;
     this.frame = null;
     this.ready = false;
     this.failed = false;
@@ -102,8 +135,6 @@ class Sprite {
     this.model = null;
     /** 帧报上来的身位：`box` 是她的外框，`hit` 是身上几个圆。光标命中判定用它。 */
     this.layout = null;
-    /** 被拎着、或者还在空中：停帧，别让她在半空里散步。 */
-    this.frozen = false;
     this.unheard = null;
   }
 
@@ -172,11 +203,11 @@ class Sprite {
         base: new URL(this.pack.base, this.host).href,
         model: this.model ?? undefined,
         scheme: this.scheme,
-        start: { x: CARD_W / 2, facing: 1, enter: 'drop' },
+        start: { x: this.startX, facing: 1, ...(STILL ? {} : { enter: 'drop' }) },
         theme: 'dark',
         // W / H / floorY 都是像素，和桌宠自己传 innerWidth / innerHeight 一个量纲。
-        // W 就是走道：给窄了她只能在中间原地蹭。
-        bounds: { W: CARD_W, H: STAGE_H, floorY: STAGE_H, S: SCALE },
+        // W 就是她能走的那条走廊：这里是整块屏幕，所以她能从最左边走到最右边。
+        bounds: { ...view },
         language: 'zh',
       },
       '*',
@@ -215,12 +246,41 @@ class Sprite {
   }
 
   tick(dt) {
-    if (this.ready && !this.frozen) this.frame?.contentWindow?.postMessage({ t: 'tick', dt }, '*');
+    if (this.ready) this.frame?.contentWindow?.postMessage({ t: 'tick', dt }, '*');
+  }
+
+  /**
+   * 工作区换了大小（挪了任务栏、换了分辨率、拖动改了缩放）：把新的舞台交给她。
+   *
+   * 帧收到 `set { bounds }` 会自己 `resize()`：把站位夹回新范围，别的什么都不动，
+   * 所以她是「被墙推回来一点」，不是被重新摆过。
+   */
+  resize() {
+    if (this.ready) this.frame?.contentWindow?.postMessage({ t: 'set', state: { bounds: { ...view } } }, '*');
+  }
+
+  /** 让她站着（`?still=1`）：关掉自由漫游，按给的位置站好。 */
+  settle(x) {
+    if (!this.ready) return;
+    const frame = this.frame?.contentWindow;
+    frame?.postMessage({ t: 'set', state: { roam: 'off', still: true } }, '*');
+    frame?.postMessage({ t: 'place', x, facing: 1 }, '*');
   }
 
   /** 让她做个表情或动作（whale 包认识 happy / wave / jump 这些词）。 */
   do(word) {
     if (this.ready) this.frame?.contentWindow?.postMessage({ t: 'do', word }, '*');
+  }
+
+  /**
+   * 把光标交给她（舞台坐标 = 屏幕坐标，像素）。
+   *
+   * 桌宠的身体认这套：`down` 按在她身上、`move` 超过 6 像素就由她自己抓起来
+   * （`grab()`，抓的是后颈），`up` 就是撒手——她带着速度飞出去、落地摔一下。
+   * 页面什么都不用搬：她在哪儿、被拎到哪儿、飞多远，都是帧里那套身体自己的事。
+   */
+  point(type, x, y) {
+    if (this.ready) this.frame?.contentWindow?.postMessage({ t: 'pointer', type, p: { x, y } }, '*');
   }
 
   dispose() {
@@ -233,20 +293,40 @@ class Sprite {
   }
 }
 
-/** 一格里除了立绘还有名字、在线点、最后一句话。 */
+/** 一个人：桌上站着的那张名字牌，加上她的立绘。 */
 class Card {
-  constructor(peerId) {
+  constructor(peerId, startX) {
     this.peerId = peerId;
     this.sprite = null;
     /** 立绘帧开失败过就别再试了，免得每 3 秒撞一次。 */
     this.figureFailed = false;
     this.signature = '';
-    /** 落在哪一行：第一次被拎起来时记下她脚踩的高度，之后抛出去都掉回这条线。 */
-    this.floorTop = null;
-    this.left = 0;
-    this.top = 0;
-    /** 抛出去以后的速度；null 表示正踩在地上。 */
-    this.flight = null;
+    /** 她落下来时站的那条线；工作区变了也按它重新夹。 */
+    this.startX = startX;
+    /**
+     * 她现在站在哪儿（舞台坐标 = 屏幕坐标）。名字牌和 ID 牌跟着这个点走：
+     * 这整块屏幕都是她的舞台，人会走，牌子不跟就飘在原地了。
+     */
+    this.foot = { x: startX, y: view.floorY };
+    /** 上一帧的姿势，用来决定牌子该不该淡掉（只能从帧里读到）。 */
+    this.mode = '';
+    /**
+     * 她头顶的气泡：投影里唯一能看清「她刚说了什么」的地方。
+     *
+     * 名字牌只有 44 像素高、一行、还得截断；一句话稍长就只剩开头几个字。
+     * 所以有消息进来时在她头顶冒一个气泡，能折行、挂九秒，过一会儿自己淡掉。
+     * 牌子仍然留在脚下显示名字和最后一句——两个不冲突：牌子是「她是谁」，气泡是「她刚说了什么」。
+     */
+    this.bubble = document.createElement('div');
+    this.bubble.className = 'bubble';
+    this.bubbleText = document.createElement('span');
+    this.bubble.append(this.bubbleText);
+    /** 已经冒过的那条消息的时刻：比它旧的（或者同一条）不再冒。 */
+    this.heardAt = 0;
+    /** 气泡量出来的大小，定位时用；文本变了才重新量。 */
+    this.bubbleW = 0;
+    this.bubbleH = 0;
+    this.bubbleTimer = null;
 
     const el = document.createElement('div');
     el.className = 'coo';
@@ -271,7 +351,7 @@ class Card {
     const badge = document.createElement('div');
     badge.className = 'badge';
 
-    el.append(stage, plate, badge);
+    el.append(stage, this.bubble, plate, badge);
     this.el = el;
     this.stage = stage;
     this.plate = plate;
@@ -281,48 +361,176 @@ class Card {
     this.badge = badge;
   }
 
-  /** 名字、备注、在线状态、最后一句话变了才动 DOM，免得每 3 秒重排一次。 */
-  update(peer) {
+  /**
+   * 名字、备注、在线状态、最后一句话变了才动 DOM，免得每 3 秒重排一次。
+   *
+   * `said` 是历史里她最后一条发来的消息。牌子上那行优先用它——`peer.lastText` 两边混着写，
+   * 我一回话就把她那句顶掉了，牌子上永远只剩我刚发的内容，等于看不到她说了什么。
+   */
+  update(peer, said) {
     const name = String(peer.note || peer.display || peer.name || peer.id);
     const online = peer.online === true;
-    const last = String(peer.lastText || '');
-    const human = peer.lastActor === 'human';
-    const sig = `${name}|${online}|${last}|${human}`;
+    const heard = String(said?.text || '').trim() || (said?.imageUrl || said?.imageName ? '［图片］' : '');
+    const fallback = String(peer.lastText || '');
+    const mine = peer.lastDir === 'out';
+    const line = heard || (mine && fallback ? `你：${fallback}` : fallback);
+    const sig = `${name}|${online}|${line}`;
     if (sig === this.signature) return;
     this.signature = sig;
 
     this.name.textContent = name;
     this.name.title = `${name}（${this.peerId}）`;
     this.el.classList.toggle('online', online);
-    this.say.textContent = last || (online ? '在线' : '离线');
-    this.say.classList.toggle('human', human);
+    this.say.textContent = line || (online ? '在线' : '离线');
+    // 只有「她还没说过话、落回到我发的那句」时才标一下，别让人以为是她说的
+    this.say.classList.toggle('mine', !heard && mine && !!fallback);
     this.badge.textContent = this.peerId;
+  }
+
+  /**
+   * 她说了句话：在头顶冒个气泡。
+   *
+   * `entry` 是 `/api/state` 里的一条历史（`outgoing === false` 的那种），
+   * 所以图片消息也认得——文本为空就当「发来一张图片」。
+   */
+  hear(entry) {
+    const at = Number(entry.at) || 0;
+    if (!at || at <= this.heardAt) return;
+    this.heardAt = at;
+    // 这条是旧的（重开窗口时历史里本来就有）：记下位置就够了，不演。
+    if (Date.now() - at > BUBBLE_FRESH_MS) return;
+    const text = String(entry.text || '').trim() || (entry.imageUrl || entry.imageName ? '发来一张图片' : '');
+    if (text) this.sayBubble(text);
+  }
+
+  /** 气泡挂九秒。中间又来一句就换掉内容、重新计时。 */
+  sayBubble(text) {
+    this.bubbleText.textContent = text;
+    this.bubble.classList.add('show');
+    // 露出来的这一刻量一次：文本变了宽高才会变，之后每帧定位不用再问 DOM
+    this.bubbleW = this.bubble.offsetWidth || 0;
+    this.bubbleH = this.bubble.offsetHeight || 0;
+    clearTimeout(this.bubbleTimer);
+    this.bubbleTimer = setTimeout(() => this.bubble.classList.remove('show'), BUBBLE_MS);
+  }
+
+  /**
+   * 牌子跟着她走。
+   *
+   * 每帧从帧报上来的身位里读她站在哪儿，把名字牌挪到脚底下、ID 牌挪到头顶。
+   * 离地（被拎着、抛在空中）就把牌子淡掉——那时候桌上只剩她一个人，不该有块板跟着飞。
+   */
+  follow() {
+    const layout = this.sprite?.layout;
+    const box = layout?.box;
+    if (box && box.w > 0 && box.h > 0) {
+      this.foot = { x: box.x + box.w / 2, y: box.y + box.h };
+    } else if (this.avatarEl) {
+      this.foot = { x: this.foot.x, y: view.floorY };
+    }
+    const mode = layout?.mode ?? '';
+    if (mode !== this.mode) {
+      this.mode = mode;
+      this.el.classList.toggle('free', mode === 'air' || mode === 'drag');
+    }
+    const vw = view.W;
+    const px = clamp(this.foot.x - PLATE_W / 2, 4, Math.max(4, vw - PLATE_W - 4));
+    let py = Math.round(this.foot.y + 4);
+    /*
+     * 两个人挨得近，牌子就会叠在一起、把人名盖掉。挤了就往上让一层：
+     * 让到**她头顶上面**去（脚底下没地方），那儿本来就没有东西可挡。
+     * 判定只和「比我先到的人」比，所以每一帧的结果是确定的，不会两张牌子互相挤着抖。
+     */
+    for (let guard = 0; guard < 3; guard += 1) {
+      let clash = false;
+      for (const other of cards.values()) {
+        if (other === this) break;
+        const b = other.plateBox;
+        if (!b) continue;
+        if (px < b.right && px + PLATE_W > b.left && py < b.bottom && py + 44 > b.top) {
+          clash = true;
+          break;
+        }
+      }
+      if (!clash) break;
+      const head = box && box.h > 0 ? box.y : this.foot.y - FIG_H;
+      py = guard === 0 ? Math.round(head - 46) : py - 48;
+    }
+    py = Math.max(4, py);
+    this.plate.style.transform = `translate3d(${Math.round(px)}px, ${py}px, 0)`;
+    // 顺手记下牌子在屏幕上占的那一块：命中判定直接用它，省得每次移动都问一次 DOM
+    this.plateBox = { left: px, top: py, right: px + PLATE_W, bottom: py + 44 };
+    /*
+     * 气泡挂在她头顶：她的头在 `box.y`（被拎起来时也跟着上去）。
+     * 水平居中在她身上，但到了屏幕边就停住——气泡比人宽，不夹的话会有一半跑到屏幕外。
+     * 夹完之后小尾巴还得指着她，所以尾巴的位置也按实际偏移算，而不是永远在正中。
+     */
+    const bubbleOn = this.bubble.classList.contains('show');
+    if (bubbleOn && this.bubbleH) {
+      const headY = box && box.h > 0 ? box.y : this.foot.y - FIG_H;
+      const bw = Math.max(80, Math.min(this.bubbleW || 240, vw - 16));
+      const bh = this.bubbleH;
+      const bx = clamp(this.foot.x - bw / 2, 8, Math.max(8, vw - bw - 8));
+      let by = Math.max(6, Math.round(headY - bh - 10));
+      /*
+       * 两个人挨得近，气泡就会叠成一团——它比名字牌宽得多，撞上的机会也大得多。
+       * 后来的人往上让一层（让到先到那块气泡的头顶），只和「比我先到」的比，
+       * 所以每帧的结果是确定的，两块气泡不会互相挤着抖。
+       */
+      for (let guard = 0; guard < 3; guard += 1) {
+        let clash = null;
+        for (const other of cards.values()) {
+          if (other === this) break;
+          const b = other.bubbleBox;
+          if (!b) continue;
+          if (bx < b.right && bx + bw > b.left && by < b.bottom && by + bh > b.top) {
+            clash = b;
+            break;
+          }
+        }
+        if (!clash) break;
+        by = Math.max(6, clash.top - bh - 8);
+      }
+      this.bubble.style.transform = `translate3d(${Math.round(bx)}px, ${by}px, 0)`;
+      this.bubble.style.setProperty('--tail-x', `${Math.round(clamp(this.foot.x - bx, 16, bw - 16))}px`);
+      this.bubbleBox = { left: bx, top: by, right: bx + bw, bottom: by + bh };
+    } else {
+      this.bubbleBox = null;
+    }
+    if (this.avatarEl) this.avatarEl.style.left = `${Math.round(this.foot.x)}px`;
+    if (hovered === this && box && box.h > 0) {
+      const bx = clamp(this.foot.x - 40, 4, Math.max(4, vw - 96));
+      const by = Math.max(2, Math.round(box.y - 22));
+      this.badge.style.transform = `translate3d(${bx}px, ${by}px, 0)`;
+    }
   }
 
   fail(reason) {
     this.el.classList.add('failed');
     this.el.title = reason;
     this.stage.querySelector('iframe')?.remove();
-    this.frame = null;
     this.ready = false;
+    this.say.textContent = '立绘加载失败';
     // 立绘起不来也得有人形：退回 SVG 头像，至少看得出是谁。
     this.avatar();
   }
 
-  /** 先放个头像占位：真立绘还没轮到、或者帧开不起来的时候，格子里也不会空着。 */
+  /** 先放个头像占位：真立绘还没轮到、或者帧开不起来的时候，桌上也不会空着。 */
   avatar() {
     if (this.stage.querySelector('iframe') || this.stage.querySelector('img')) return;
     const img = document.createElement('img');
     img.src = `/avatar/${encodeURIComponent(this.peerId)}`;
     img.alt = '';
     img.style.cssText =
-      `position:absolute;left:50%;bottom:0;width:${Math.round(STAGE_H * 0.6)}px;transform:translateX(-50%);opacity:.7`;
+      `position:absolute;bottom:${PLATE_H + 8}px;width:${Math.round(FIG_H * 0.6)}px;transform:translateX(-50%);opacity:.7`;
     this.stage.append(img);
+    this.avatarEl = img;
   }
 
   /** 真立绘来了，把占位头像收掉。 */
   dropAvatar() {
     this.stage.querySelector('img')?.remove();
+    this.avatarEl = null;
   }
 }
 
@@ -355,6 +563,8 @@ const queue = [];
 let pumping = false;
 /** 这一页已经退休了：不再刷新、不再画人。 */
 let retired = false;
+/** 最近一次听见新消息的时刻：决定下一轮隔多久拉一次。 */
+let lastHeard = 0;
 let host = null;
 let pack = null;
 
@@ -369,55 +579,31 @@ function clamp(v, lo, hi) {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-/** 鼠标走过的点，只留最近 110 毫秒：撒手时的速度就从这里算。 */
-function sample(samples, x, y) {
-  const t = performance.now();
-  samples.push({ t, x, y });
-  while (samples.length > 2 && t - samples[0].t > 110) samples.shift();
-}
-
-function speed(samples) {
-  if (samples.length < 2) return { x: 0, y: 0 };
-  const a = samples[0];
-  const b = samples[samples.length - 1];
-  const dt = Math.max(0.016, (b.t - a.t) / 1000);
-  return { x: (b.x - a.x) / dt, y: (b.y - a.y) / dt };
-}
-
 /**
  * 光标是不是落在她身上。
  *
- * 真立绘的帧会报 `hit`（身上几个圆），按那个算才准——一格 300 像素宽，人只占中间一小条，
- * 整格都吃鼠标的话，点在她旁边两厘米也会把她拎起来，反而不好点桌面上的东西。
- * 帧还没起来（只有头像）时，退一步认舞台中下方那一块。
+ * 舞台就是屏幕，所以帧报上来的 `hit`（身上几个圆）直接就是屏幕坐标。
+ * 整块屏幕都吃鼠标的话，点在她旁边就会把她拎起来、桌面上的东西也点不到，
+ * 所以只认她身上那几个圆，加上跟着她脚走的那块名字牌。
+ * 帧还没起来（只有头像）时，退一步认她脚上方那一小块。
  */
 function hitCard(card, x, y) {
-  const el = card.el;
-  if (!el.isConnected) return false;
-  const box = el.getBoundingClientRect();
-  if (x < box.left || x > box.right || y < box.top || y > box.bottom) return false;
+  if (!card.el.isConnected) return false;
 
   // 名字牌也是她的：点牌子拎人不算怪事，比点不中强
-  const plate = card.plate.getBoundingClientRect();
-  if (x >= plate.left && x <= plate.right && y >= plate.top && y <= plate.bottom) return true;
+  const plate = card.plateBox;
+  if (plate && x >= plate.left && x <= plate.right && y >= plate.top && y <= plate.bottom) return true;
 
-  const stage = card.stage.getBoundingClientRect();
   const hits = card.sprite?.layout?.hit;
   if (Array.isArray(hits) && hits.length) {
     for (const c of hits) {
-      if (Math.hypot(x - (stage.left + c.x), y - (stage.top + c.y)) <= c.r + 6) return true;
+      if (Math.hypot(x - c.x, y - c.y) <= c.r + 6) return true;
     }
     return false;
   }
 
-  const w = stage.width * 0.5;
-  const h = stage.height * 0.75;
-  return (
-    x > stage.left + (stage.width - w) / 2 &&
-    x < stage.left + (stage.width + w) / 2 &&
-    y > stage.top + stage.height - h &&
-    y <= stage.bottom
-  );
+  const foot = card.foot;
+  return Math.abs(x - foot.x) < FIG_H * 0.34 && y > foot.y - FIG_H * 0.95 && y < foot.y + 8;
 }
 
 /**
@@ -458,28 +644,55 @@ function updateHover(x, y) {
   return hit;
 }
 
+/** 她在舞台里的后颈：拖的时候抓这里，和桌宠 `grab()` 抓的是同一处。 */
+function herPoint(card) {
+  const layout = card.sprite?.layout;
+  const box = layout?.box;
+  const hits = Array.isArray(layout?.hit) ? layout.hit : null;
+  /** 落在身上才算抓得住：给的点不在任何命中圆里就退到最大的那个圆（身子）。 */
+  const onBody = (x, y) => {
+    if (!hits || !hits.length) return { x, y };
+    if (hits.some((c) => Math.hypot(x - c.x, y - c.y) <= c.r)) return { x, y };
+    let best = hits[0];
+    for (const c of hits) if (c.r > best.r) best = c;
+    return { x: best.x, y: best.y };
+  };
+  if (box && box.w > 0 && box.h > 0) {
+    return onBody(box.x + box.w / 2, box.y + Math.min(box.h * 0.18, 36 * SCALE));
+  }
+  // 还没有帧（只有头像）：抓她脚上方那一小块，别拿整块屏幕吃鼠标
+  return onBody(card.foot.x, card.foot.y - FIG_H * 0.78);
+}
+
+/**
+ * 按下去的那一点。
+ *
+ * 按在她身上就原样交出去（她想被戳就戳、想被拎就被拎）；按在名字牌上就换算到她后颈——
+ * 牌子和她的坐标是两套东西，不换算的话帧会认为这一下没落在她身上，按了等于没按。
+ */
+function pressPoint(card, x, y) {
+  const hits = card.sprite?.layout?.hit;
+  if (Array.isArray(hits) && hits.length) {
+    if (hits.some((c) => Math.hypot(x - c.x, y - c.y) <= c.r + 6)) return { x, y };
+    return herPoint(card);
+  }
+  return { x, y };
+}
+
+/**
+ * 按住她。
+ *
+ * 这一页不搬任何东西：坐标交给帧，帧里那套身体自己会「被拎住后颈」——悬空、身体拉长、
+ * 手脚垂下来晃。松手时的速度也由它自己算（`pointer` 那套留着最近 110 毫秒的采样），
+ * 于是她能从屏幕最左边被扔到最右边、从底边抛到顶上再掉回来，和在她自己那扇窗里一模一样。
+ */
 function beginDrag(card, e) {
   if (held || e.button !== 0) return;
-  const box = card.el.getBoundingClientRect();
-  // 第一次拎：记下她脚踩的那条线；之后每次掉回来都落在这条线上
-  if (card.floorTop == null || card.el.style.position !== 'fixed') card.floorTop = box.top;
-  held = {
-    card,
-    pointerId: e.pointerId,
-    grabX: e.clientX - box.left,
-    grabY: e.clientY - box.top,
-    samples: [{ t: performance.now(), x: e.clientX, y: e.clientY }],
-  };
-  card.left = box.left;
-  card.top = box.top;
-  card.flight = null;
-  card.el.style.position = 'fixed';
-  card.el.style.left = `${box.left}px`;
-  card.el.style.top = `${box.top}px`;
+  const p = pressPoint(card, e.clientX, e.clientY);
+  held = { card, pointerId: e.pointerId, x: e.clientX, y: e.clientY };
   card.el.style.zIndex = String(++zTop);
   card.el.classList.add('held');
-  card.el.classList.remove('air');
-  if (card.sprite) card.sprite.frozen = true;
+  card.sprite?.point('down', p.x, p.y);
   if (hovered) {
     hovered.el.classList.remove('hover');
     hovered = null;
@@ -495,28 +708,23 @@ function beginDrag(card, e) {
   e.stopPropagation();
 }
 
+/** 手走到哪儿，就把那个点交给她（舞台坐标就是屏幕坐标，不用换算）。 */
 function dragTo(e) {
   if (!held || (e.pointerId != null && e.pointerId !== held.pointerId)) return;
-  const { card } = held;
-  const w = card.el.offsetWidth || 0;
-  const vw = window.innerWidth;
-  const x = clamp(e.clientX - held.grabX, EDGE_PAD, Math.max(EDGE_PAD, vw - w - EDGE_PAD));
-  // 往上随便拎，往下拎不出地板
-  const y = clamp(e.clientY - held.grabY, 0, card.floorTop);
-  sample(held.samples, e.clientX, e.clientY);
-  card.left = x;
-  card.top = y;
-  card.el.style.left = `${x}px`;
-  card.el.style.top = `${y}px`;
-  // 拎着走的时候歪一点，像被提着后颈
-  const v = speed(held.samples);
-  card.stage.style.transform = `rotate(${clamp(v.x / 55, -9, 9).toFixed(1)}deg)`;
+  held.x = e.clientX;
+  held.y = e.clientY;
+  held.card.sprite?.point('move', e.clientX, e.clientY);
 }
 
+/**
+ * 撒手。
+ *
+ * `up` 交回去之后是她自己的事：推一下（没怎么动）就是戳一下，甩出去就是抛出去，
+ * 落在哪儿、反弹几下、从哪面墙弹回来，帧里那套身体会算。页面不去猜。
+ */
 function endDrag(e) {
   if (!held) return;
-  const { card, samples, pointerId } = held;
-  const v = speed(samples);
+  const { card, pointerId, x, y } = held;
   held = null;
   try {
     card.el.releasePointerCapture(pointerId);
@@ -525,76 +733,15 @@ function endDrag(e) {
   }
   document.body.classList.remove('holding');
   card.el.classList.remove('held');
-  card.el.classList.add('air');
-  card.flight = {
-    vx: clamp(v.x, -MAX_VX, MAX_VX),
-    vy: clamp(v.y, -MAX_VY, MAX_VY),
-  };
+  card.sprite?.point(e ? 'up' : 'cancel', e?.clientX ?? x, e?.clientY ?? y);
   if (e && e.clientX != null) updateHover(e.clientX, e.clientY);
   else petHost?.setInteractive?.(false);
 }
 
-/** 手被窗口抢走、或者这一格被删掉：算她原地落下，别卡在半空。 */
+/** 这一格被删掉了：手松开，别说她还在被拎着。 */
 function cancelDrag(card) {
   if (!held || (card && held.card !== card)) return;
-  const { card: current } = held;
-  held = null;
-  document.body.classList.remove('holding');
-  current.el.classList.remove('held');
-  current.flight = { vx: 0, vy: 0 };
-  current.el.classList.add('air');
-  petHost?.setInteractive?.(false);
-}
-
-/** 一帧的飞行：重力、撞顶、撞边、落地。数都跟桌宠身体里那套一样。 */
-function stepFlight(card, dt) {
-  const f = card.flight;
-  if (!f) return;
-  const vw = window.innerWidth;
-  const w = card.el.offsetWidth || 0;
-
-  f.vy += GRAVITY * dt;
-  let top = card.top + f.vy * dt;
-  let left = card.left + f.vx * dt;
-
-  // 屏幕顶：还能往上飞，但只留三成速度弹回来
-  if (top < 0) {
-    top = 0;
-    f.vy = Math.abs(f.vy) * BOUNCE;
-  }
-
-  // 左右：能贴到屏幕两边。桌宠的身体是「贴着墙滑」而不是弹球，这里也一样——
-  // 撞上就停在那条边，手一松就顺着墙掉下去。
-  // 整格都留在屏幕里：她的身位只占格子中间那条，格子贴边时人离屏幕边还有几十像素。
-  const minLeft = EDGE_PAD;
-  const maxLeft = Math.max(EDGE_PAD, vw - w - EDGE_PAD);
-  left = clamp(left, minLeft, maxLeft);
-
-  const floor = card.floorTop ?? top;
-  if (top >= floor) {
-    top = floor;
-    if (Math.abs(f.vy) > 520) {
-      f.vy = -Math.abs(f.vy) * BOUNCE;
-      f.vx *= FLOOR_FRICTION;
-    } else {
-      // 站稳了：把帧还给她，让她接着走
-      card.flight = null;
-      card.top = floor;
-      card.left = left;
-      card.el.style.top = `${top}px`;
-      card.el.style.left = `${left}px`;
-      card.el.classList.remove('air');
-      card.stage.style.transform = '';
-      if (card.sprite) card.sprite.frozen = false;
-      return;
-    }
-  }
-
-  card.top = top;
-  card.left = left;
-  card.el.style.top = `${top}px`;
-  card.el.style.left = `${left}px`;
-  card.stage.style.transform = `rotate(${clamp(f.vx / 75, -12, 12).toFixed(1)}deg)`;
+  endDrag(null);
 }
 
 /** 找桌宠、读它的包清单。 */
@@ -700,6 +847,19 @@ async function refresh() {
   }
 
   const peers = Array.isArray(state.peers) ? state.peers : [];
+  /**
+   * 每人最新一条「她发来的」消息。
+   *
+   * 不用 `peer.lastText`：那个字段两边混着写，我发出去的一句也会盖上来，
+   * 于是「她的气泡」会冒出我自己说的话。历史里的 `outgoing` 才是干净的方向。
+   * 历史按时间升序，后写覆盖前写，留下每人最后一条。
+   */
+  const inbox = new Map();
+  for (const m of Array.isArray(state.messages) ? state.messages : []) {
+    if (!m || typeof m !== 'object' || m.outgoing === true) continue;
+    const id = String(m.peerId || '');
+    if (id) inbox.set(id, m);
+  }
   const seen = new Set();
 
   for (const peer of pickOnePerMachine(peers)) {
@@ -709,11 +869,19 @@ async function refresh() {
 
     let card = cards.get(id);
     if (!card) {
-      card = new Card(id);
+      // 起手一个人一个位置，别都从屏幕中间掉下来
+      card = new Card(id, startXFor(cards.size));
       cards.set(id, card);
       wall.append(card.el);
     }
-    card.update(peer);
+    // 她说的话冒在头顶（旧的不冒，见 Card.hear）。听见新的就把轮询调快，别让她等三秒才显出来。
+    const said = inbox.get(id);
+    card.update(peer, said);
+    if (said) {
+      const before = card.heardAt;
+      card.hear(said);
+      if (card.heardAt > before) lastHeard = Date.now();
+    }
     // 排队等真立绘的时候先站着个头像：桌面上一格空白比一个灰头像更让人以为坏了。
     if (!card.sprite) card.avatar();
 
@@ -730,7 +898,7 @@ async function refresh() {
     // 已经在排队的别再塞一遍：排队期间每 3 秒都会刷新一次状态。
     if (!card.sprite && !card.figureFailed && host && pack && card.el.dataset.queued !== '1') {
       if (activeFigures() < MAX_FIGURES) {
-        const sprite = new Sprite(id, host, pack, wanted, card.stage, card);
+        const sprite = new Sprite(id, host, pack, wanted, card.stage, card, card.startX);
         card.sprite = sprite;
         card.el.dataset.queued = '1';
         sprites.set(id, sprite);
@@ -759,6 +927,20 @@ async function refresh() {
   empty.hidden = cards.size > 0;
 }
 
+/**
+ * 第 i 个人起手站哪儿。
+ *
+ * 舞台是整块屏幕，位置不再由「排第几个」决定，这里只是别让所有人叠在一个点上：
+ * 按配置靠左/居中/靠右分个大概区域，几个人之间错开半个身位。之后她想走哪儿走哪儿。
+ */
+function startXFor(i) {
+  const half = 104 * SCALE + 8;
+  // 拍图用：三个人站成四等分，别都挤在一块
+  const base = STILL ? 0.25 + 0.25 * (i % 3) : ALIGN === 'left' ? 0.26 : ALIGN === 'right' ? 0.74 : 0.5;
+  const x = STILL ? view.W * base : view.W * base + ((i % 4) - 1.5) * FIG_H * 0.8;
+  return Math.round(clamp(x, half, Math.max(half, view.W - half)));
+}
+
 /** 正在占着立绘位子的（排队中和已就绪的都算）。 */
 function activeFigures() {
   let n = 0;
@@ -780,6 +962,10 @@ async function pump() {
     try {
       await sprite.start();
       card?.dropAvatar();
+      if (STILL) {
+        sprite.settle(card?.startX ?? view.W / 2);
+        card?.follow();
+      }
     } catch (err) {
       sprite.failed = true;
       sprite.err = err instanceof Error ? err.message : String(err);
@@ -805,18 +991,23 @@ function loop() {
     const dt = Math.min(0.06, (now - last) / 1000);
     last = now;
     for (const sprite of sprites.values()) sprite.tick(dt);
-    for (const card of cards.values()) stepFlight(card, dt);
+    // 她自己走、自己飞；这一页只是把名字牌挪到她脚底下
+    for (const card of cards.values()) card.follow();
     requestAnimationFrame(step);
   };
   requestAnimationFrame(step);
 }
 
 /**
- * 拖拽与抛掷的入口。
+ * 交互入口。
  *
  * 窗口平时是穿透的，点击直接穿到桌面。要接住「按住她」这一下，得先靠光标上报把
  * `setInteractive(true)` 打上去（见 updateHover），窗口才肯把鼠标借给这一页。
  * 在浏览器里预览时没有 `petHost`，一切照常，鼠标事件本来就在这一页上。
+ *
+ * 注意这里用的是 `cardUnder()` 而不是 `e.target`：每张卡现在都铺满整块屏幕
+ * （她的舞台就是屏幕），最上面那张会 faithfully 盖住所有点，拿 `e.target` 就会
+ * 永远只认最后画的那个人。
  */
 function bindPointer() {
   /** 拎着的时候光标跑出窗口：连着几次上报不到就当她被放下了。 */
@@ -840,9 +1031,7 @@ function bindPointer() {
     'pointerdown',
     (e) => {
       if (e.button !== 0) return;
-      const el = e.target instanceof Element ? e.target.closest('.coo') : null;
-      if (!el) return;
-      const card = cards.get(el.dataset.id);
+      const card = cardUnder(e.clientX, e.clientY);
       if (card) beginDrag(card, e);
     },
     true,
@@ -863,25 +1052,45 @@ function bindPointer() {
     else endDrag(e);
   });
   window.addEventListener('blur', () => cancelDrag(null));
+
+  // 工作区变了（挪任务栏、改分辨率、把窗口拖到别的显示器）：舞台跟着变，她也跟着换走廊
+  window.addEventListener('resize', () => {
+    applyPlace();
+    for (const sprite of sprites.values()) sprite.resize();
+    for (const card of cards.values()) card.follow();
+  });
+}
+
+/**
+ * 拉状态，一轮接一轮。
+ *
+ * 有人聊天的时候快一点（1.2 秒），安静下来回落到 3 秒——气泡不能等她三秒才冒出来，
+ * 但也没必要在一张没人说话的桌上每秒钟问一次。
+ */
+async function poll() {
+  if (retired) return;
+  await refresh();
+  if (retired) return;
+  const wait = Date.now() - lastHeard < 60_000 ? POLL_FAST_MS : POLL_MS;
+  setTimeout(() => void poll(), wait);
 }
 
 async function boot() {
   bindPointer();
   await loadFigureHost();
-  await refresh();
   loop();
-  setInterval(() => {
-    if (!retired) void refresh();
-  }, POLL_MS);
+  // 第一轮就是首次刷新：立绘墙一开就有人，之后按节奏自己转
+  void poll();
 }
 
-// 排查用：控制台里能看清每格到底走到哪一步了。
+// 排查用：控制台里能看清每个人到底走到哪一步了。
 window.__live = {
   cards,
   sprites,
   state: () => ({
     host,
     pack,
+    view,
     queue: queue.length,
     pumping,
     held: held ? held.card.peerId : null,
@@ -892,20 +1101,24 @@ window.__live = {
       ready: s.ready,
       failed: s.failed,
       frame: !!s.frame,
-      frozen: s.frozen,
       err: s.err ?? null,
     })),
-    cards: [...cards.values()].map((c) => {
-      const r = c.el.getBoundingClientRect();
-      return {
-        id: c.peerId,
-        left: Math.round(r.left),
-        top: Math.round(r.top),
-        floor: c.floorTop == null ? null : Math.round(c.floorTop),
-        flight: c.flight,
-        held: c.el.classList.contains('held'),
-      };
-    }),
+    cards: [...cards.values()].map((c) => ({
+      id: c.peerId,
+      mode: c.mode,
+      foot: { x: Math.round(c.foot.x), y: Math.round(c.foot.y) },
+      box: c.sprite?.layout?.box
+        ? {
+            x: Math.round(c.sprite.layout.box.x),
+            y: Math.round(c.sprite.layout.box.y),
+            w: Math.round(c.sprite.layout.box.w),
+            h: Math.round(c.sprite.layout.box.h),
+          }
+        : null,
+      plate: c.plateBox ? { ...c.plateBox } : null,
+      bubble: c.bubble.classList.contains('show') ? c.bubbleText.textContent : '',
+      held: c.el.classList.contains('held'),
+    })),
   }),
 };
 

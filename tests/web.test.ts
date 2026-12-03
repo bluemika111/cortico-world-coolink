@@ -54,10 +54,38 @@ describe('立绘墙那一页', () => {
     expect(src).toContain('layout?.hit');
   });
 
-  it('抛出去要有重力和落地', () => {
+  it('舞台是整块屏幕，不是一人一格', () => {
     const src = read('web/live.js');
-    expect(src).toContain('GRAVITY');
-    expect(src).toContain('stepFlight');
+    // 她的走廊 = 传给帧的 bounds.W。给成窗口宽度，她才能从最左边走到最右边；
+    // 一格两百来像素的时候她只能原地蹭（这条以前踩过）。
+    expect(src).toContain('function stageBox(');
+    expect(src).toMatch(/Math\.max\(320,\s*Math\.round\(wall\.clientWidth/);
+    expect(src).toContain('bounds: { ...view }');
+    expect(src).not.toContain('WALK_ROOM');
+    expect(src).not.toContain('--card-w');
+  });
+
+  it('走路、抛出去都是她自己算，这一页不重复实现一遍物理', () => {
+    const src = read('web/live.js');
+    // 以前这一页自己算重力和反弹，等于拖着格子飞；现在只把光标转给帧
+    expect(src).not.toContain('GRAVITY');
+    expect(src).not.toContain('stepFlight');
+    expect(src).toContain("t: 'pointer'");
+    for (const type of ["'down'", "'move'", "'up'"]) expect(src).toContain(type);
+  });
+
+  it('名字牌跟着她的脚走', () => {
+    const src = read('web/live.js');
+    expect(src).toContain('follow()');
+    expect(src).toContain('layout?.box');
+    // 牌子用 transform 摆到脚下（每帧一次），不是钉在格子里
+    expect(src).toMatch(/plate\.style\.transform/);
+  });
+
+  it('飞的时候桌上只剩她：名字牌离地就淡掉', () => {
+    const css = read('web/live.css');
+    expect(css).toMatch(/\.coo\.free \.plate/);
+    expect(css).toMatch(/\.coo\.free \.plate[^{]*\{[^}]*opacity: 0/);
   });
 
   it('窗口编号对不上就自己退场', () => {
@@ -73,6 +101,28 @@ describe('立绘墙那一页', () => {
     // 同一地址的两条记录（换过 ID、装过两次扩展）只画一格
     expect(src).toContain('pickOnePerMachine');
     expect(src).toContain("`ip:${addr}`");
+  });
+
+  it('她发了话，头顶冒气泡', () => {
+    const src = read('web/live.js');
+    const css = read('web/live.css');
+    expect(src).toContain('sayBubble');
+    expect(src).toContain('BUBBLE_MS');
+    // 只认「她发来的」：历史里 outgoing === true 的是我发出去的，不能冒成她的气泡
+    expect(src).toContain('m.outgoing === true');
+    // 重开窗口时不该把陈年旧话再演一遍
+    expect(src).toContain('BUBBLE_FRESH_MS');
+    // 气泡跟着她的头（不是钉在格子里），并且不吃鼠标
+    expect(src).toMatch(/bubble\.style\.transform/);
+    expect(css).toMatch(/\.coo \.bubble[^{]*\{[^}]*pointer-events: none/);
+    expect(css).toContain('.coo .bubble.show');
+  });
+
+  it('牌子上那行是她说的话，不被我发的一句顶掉', () => {
+    const src = read('web/live.js');
+    // update 收到历史里她最后一条，优先用它；`peer.lastText` 只是回退
+    expect(src).toMatch(/update\(peer, said\)/);
+    expect(src).toContain('const heard = String(said?.text');
   });
 });
 

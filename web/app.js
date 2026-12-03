@@ -207,6 +207,22 @@ function setError(message) {
   box.textContent = message || '';
 }
 
+/**
+ * 广播时可能「一部分人收到、一部分没收到」。
+ * 以前只要有一个收到就当成功，页面把没收到的那几个悄悄咽了；现在说出来。
+ */
+function setSendNote(failures) {
+  const box = $('send-note');
+  const list = Array.isArray(failures) ? failures : [];
+  if (!list.length) {
+    box.hidden = true;
+    box.textContent = '';
+    return;
+  }
+  box.hidden = false;
+  box.textContent = `发已送出，但这几位没收到：${list.map((f) => `${f.id}（${f.reason || '发送失败'}）`).join('、')}`;
+}
+
 async function send() {
   if (state.sending) return;
   const text = $('text').value.trim();
@@ -218,6 +234,7 @@ async function send() {
   state.sending = true;
   $('send').disabled = true;
   setError('');
+  setSendNote([]);
   try {
     const result = await api('/api/send', {
       target: state.selected || 'all',
@@ -225,6 +242,7 @@ async function send() {
       ...(image ? { image } : {}),
     });
     if (!result.ok) throw new Error(result.error || '没发出去');
+    setSendNote(result.failures);
     $('text').value = '';
     state.image = null;
     $('file').value = '';

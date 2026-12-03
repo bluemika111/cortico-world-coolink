@@ -212,3 +212,5 @@ button:disabled { opacity: .5; cursor: default; }
 .file:hover { border-color: var(--accent); color: var(--accent); }
 .composer #send { margin-left: auto; }
 .error { margin: 8px 0 0; color: var(--danger); font-size: 12px; }
+/* 部分失败：话说出去了，但不是每个人都收到——是提醒，不是错误 */
+.error.soft { color: var(--warn, #e0b062); }

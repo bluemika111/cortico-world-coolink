@@ -1,4 +1,8 @@
-/* 立绘墙：桌面上的一排小人。窗口是透明置顶的，所以这里不许有不透明的底。 */
+/*
+ * 舞台就是整块工作区：她有屏幕多宽，就能走多远。
+ * 一人一层，每层都铺满屏幕（透明的，谁在谁上面只看 z-index）——
+ * 她的坐标由帧每帧报上来，名字牌跟着她的脚走（见 live.js 的 Card.follow）。
+ */
 :root {
   --ink: #f2f4f8;
   --ink-dim: rgba(242, 244, 248, .62);
@@ -8,15 +12,11 @@
   --off: #8a8f98;
   --sans: "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
   --mono: "Cascadia Mono", Consolas, monospace;
-  /*
-   * 一格多宽、人多大，由 live.js 按 URL 上的 w/scale 改。
-   * 走道宽度（--card-w 减掉身位）才是她真正能走的距离，格子窄了她只能原地蹭。
-   */
+  /** 她的身位高、名字牌多宽多高，由 live.js 按 URL 上的 scale 改。 */
   --fig-scale: .62;
-  --card-w: 302px;
-  --stage-h: calc(256px * var(--fig-scale));
+  --fig-h: calc(256px * var(--fig-scale));
+  --plate-w: 224px;
   --plate-h: 52px;
-  --card-h: calc(var(--stage-h) + var(--plate-h) + 8px);
   /* 整排离工作区底边多高：挡住任务栏时往上抬 */
   --wall-bottom: 0px;
 }
@@ -41,28 +41,15 @@ body:not([data-bare]) {
   padding: 18px;
 }
 
+/* 桌面立绘窗：整屏透明画布。 */
 #wall {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
-  gap: 4px;
-  padding: 8px;
-}
-
-/* 桌面立绘窗：整屏透明画布，小人贴在工作区底边一字排开。 */
-body[data-bare] #wall {
   position: fixed;
   left: 0;
   right: 0;
+  top: 0;
   bottom: var(--wall-bottom);
-  justify-content: center;
-  align-content: flex-end;
-  gap: 0;
-  padding: 0;
+  overflow: hidden;
 }
-
-body[data-bare][data-align="left"] #wall { justify-content: flex-start; }
-body[data-bare][data-align="right"] #wall { justify-content: flex-end; }
 
 body[data-bare] #empty { display: none; }
 
@@ -70,19 +57,18 @@ body[data-bare] #empty { display: none; }
 body[data-retired] #wall,
 body[data-retired] #empty { display: none; }
 
+/*
+ * 一层就是一个人，铺满整块屏幕（她的舞台）。层是透明的，叠起来看不见，
+ * 谁在谁上面只看 z-index；鼠标落到谁身上由 `hitCard` 按她身上的圆判定。
+ */
 .coo {
-  position: relative;
-  width: var(--card-w);
-  height: var(--card-h);
-  flex: 0 0 auto;
+  position: absolute;
+  inset: 0;
 }
 
 .coo .stage {
   position: absolute;
-  left: 0;
-  right: 0;
-  bottom: var(--plate-h);
-  height: var(--stage-h);
+  inset: 0;
   /* 帧里的 CSP 是 sandbox，iframe 自己透明 */
   background: transparent;
 }
@@ -99,38 +85,29 @@ body[data-retired] #empty { display: none; }
 /*
  * 拎起来：窗口是穿透的，光标落到她身上才把鼠标借过来（见 live.js 的 updateHover），
  * 所以这里的光标形状只在借到鼠标之后才看得见——按住的时候给个「抓着」的样子。
+ * 注意不能写在 `.coo:hover` 上：每层都铺满屏幕，那样整块桌面都成了抓手。
  */
-.coo.hover { cursor: grab; }
-.coo.held { cursor: grabbing; z-index: 40; }
+body.over-coo,
+body.over-coo * { cursor: grab; }
 body.holding,
 body.holding * { cursor: grabbing !important; }
 
-/* 离开了地面，地上那摊影子就不该跟着飞 */
-.coo.held .stage::after,
-.coo.air .stage::after { opacity: 0; }
-.coo.held .plate,
-.coo.air .plate { opacity: .7; }
-.coo .stage { transform-origin: 50% 88%; }
-
-/* 小人在画布上会有一点自己的投影，这里补一层贴着地面的光，免得像浮着 */
-.coo .stage::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  bottom: 6px;
-  width: calc(var(--stage-h) * .62);
-  height: calc(var(--stage-h) * .08);
-  transform: translateX(-50%);
-  border-radius: 50%;
-  background: radial-gradient(closest-side, rgba(0, 0, 0, .34), rgba(0, 0, 0, 0));
-  pointer-events: none;
+/*
+ * 被拎起来 / 抛出去的时候，桌上只剩**她**：名字牌和 ID 牌跟着飞就像拖了一扇小窗，
+ * 所以离地就淡掉，落地再淡回她脚下（牌子跟着她的脚，落到哪儿就回到哪儿）。
+ */
+.coo.free .plate {
+  opacity: 0;
+  transition: opacity .1s linear;
 }
+.coo .plate { transition: opacity .16s ease-out .06s; }
 
+/* 她的影子由帧里那套身体自己画（跟着她的脚），这一页不补第二层 */
 .coo .plate {
   position: absolute;
-  left: 8px;
-  right: 8px;
-  bottom: 0;
+  top: 0;
+  left: 0;
+  width: var(--plate-w);
   height: 44px;
   display: flex;
   flex-direction: column;
@@ -142,6 +119,8 @@ body.holding * { cursor: grabbing !important; }
   border: 1px solid var(--line);
   backdrop-filter: blur(6px);
   overflow: hidden;
+  /* 位置每帧由 live.js 写：她那一步走到哪，牌子就跟到哪 */
+  will-change: transform;
 }
 
 .coo .who {
@@ -176,12 +155,59 @@ body.holding * { cursor: grabbing !important; }
   text-overflow: ellipsis;
 }
 
-.coo .say.human { color: #ffd9a8; }
+.coo .say.mine { color: rgba(242, 244, 248, .46); }
 
+/*
+ * 她说的话，挂在她头顶。
+ *
+ * 名字牌只有一行、还得截断，一句话稍长就只剩开头几个字；所以消息来的时候另冒一个
+ * 能折行的气泡，挂九秒自己淡掉。位置每帧由 live.js 跟着她的头写（`transform`），
+ * `--tail-x` 是让尾巴指着她——贴到屏幕边时气泡会横移，尾巴不能还傻在正中。
+ */
+.coo .bubble {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: 300px;
+  padding: 8px 12px 9px;
+  border-radius: 14px;
+  background: rgba(20, 22, 30, .88);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, .34);
+  color: var(--ink);
+  font: 400 12.5px/1.5 var(--sans);
+  white-space: pre-wrap;
+  word-break: break-word;
+  opacity: 0;
+  /* 只淡不滑：`transform` 用来定位，拿它做入场动画会和每帧的坐标打架 */
+  transition: opacity .2s ease-out;
+  pointer-events: none;
+  will-change: transform, opacity;
+}
+
+.coo .bubble.show { opacity: 1; }
+
+/*
+ * 尾巴用 clip-path 裁一个朝下的三角。
+ * 早先拿旋转 45° 的小方块当尾巴，方块上半截透过半透明的气泡还看得见，出来是个菱形。
+ */
+.coo .bubble::after {
+  content: "";
+  position: absolute;
+  left: var(--tail-x, 50%);
+  bottom: -7px;
+  width: 16px;
+  height: 8px;
+  margin-left: -8px;
+  background: rgba(20, 22, 30, .88);
+  clip-path: polygon(0 0, 100% 0, 50% 100%);
+}
+
+/* ID 牌：跟着她的头顶（位置由 live.js 每帧写），只在光标压着她的时候露出来 */
 .coo .badge {
   position: absolute;
-  top: 6px;
-  right: 8px;
+  top: 0;
+  left: 0;
   font: 500 10px/1 var(--mono);
   color: var(--ink-dim);
   background: var(--bubble);
@@ -190,18 +216,13 @@ body.holding * { cursor: grabbing !important; }
   padding: 3px 5px;
   opacity: 0;
   transition: opacity .18s;
+  pointer-events: none;
 }
 
-.coo:hover .badge { opacity: 1; }
-
-.coo.failed .stage::before {
-  content: "立绘加载失败";
-  position: absolute;
-  inset: auto 0 40% 0;
-  text-align: center;
-  font: 500 12px/1.4 var(--sans);
-  color: var(--ink-dim);
-}
+/* 用 `.hover`（真的压在她身上）而不是 `:hover`：每层都铺满屏幕，`:hover` 一直是真的 */
+.coo.hover .badge { opacity: 1; }
+/* 这条必须排在 `.hover` 后面：同样的特异性，后写的赢——不然她飞出去时 ID 牌还挂在头顶跟着跑 */
+.coo.free .badge { opacity: 0; }
 
 #empty {
   margin: 24px;

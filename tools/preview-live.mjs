@@ -20,6 +20,25 @@ const PORT = Number(arg('port', '45899'));
 const SID = arg('sid', '');
 /** `--dup=1` 造一台「换过 ID 的机器」：同一个地址两个 ID，用来验证墙上只画一个人。 */
 const DUP = arg('dup', '') === '1';
+/**
+ * `--say=1` 给每人造一条「刚收到」的消息，用来看头顶的气泡。
+ *
+ * 默认每次请求都算「两秒前刚收到」：气泡会一直挂着，方便盯着看、拍图。
+ * `--say=once` 则把时刻定在第一次请求那一下，之后不再推——用来观察九秒后自己淡掉的样子。
+ */
+const SAY = arg('say', '');
+/**
+ * `--say=once` 用的那个固定时刻。要在 `fakePeers` 之前就能算，所以是惰性的。
+ */
+let SAID_AT = 0;
+function saidAt() {
+  if (!SAID_AT) SAID_AT = Date.now() - 2000;
+  return SAID_AT;
+}
+/** 这一轮伪造的消息时刻。 */
+function sayAt() {
+  return SAY === 'once' ? saidAt() : Date.now() - 2000;
+}
 const PET = Number(arg('pet', '7797'));
 const PEERS = Number(arg('peers', '3'));
 const WEB = resolve(fileURLToPath(new URL('../web', import.meta.url)));
@@ -60,7 +79,8 @@ function fakePeers() {
     owner: '小明',
     port: 45872,
     lastText: i === 0 ? '在的，你说' : i === 1 ? '这张图好看吗' : '',
-    lastActor: i === 1 ? 'human' : 'coo',
+    lastDir: 'in',
+    lastAt: sayAt(),
     messages: 3,
     lastSeenText: '刚刚',
     figure: FIGURES[i % FIGURES.length],
@@ -72,18 +92,40 @@ function fakePeers() {
   return list;
 }
 
+/**
+ * `--say=1` 时给每人造一条「刚收到」的消息：页面应该在她头顶冒气泡。
+ * 时刻固定在启动那一下，所以每人是「新到的」但只算一次，不会每轮刷新重演。
+ */
+function sayMessages(peers) {
+  if (!SAY) return [];
+  const lines = ['在的，你说', '刚在忙，没看到消息，抱歉抱歉', '这张图好看吗'];
+  return peers.map((peer, i) => ({
+    id: `demo-${i}`,
+    at: sayAt(),
+    clock: '00:00',
+    peerId: peer.id,
+    peerName: peer.name,
+    outgoing: false,
+    actor: 'coo',
+    text: lines[i % lines.length],
+    imageUrl: null,
+    imageName: '',
+  }));
+}
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://127.0.0.1');
   const path = url.pathname;
 
   if (path === '/api/state') {
+    const peers = fakePeers();
     res.writeHead(200, { 'content-type': MIME['.json'] });
     res.end(
       JSON.stringify({
         // 没给 --sid 时照旧当作「浏览器里直接看」，页面不会自毁
         self: { id: 'COO-SELF0-00000', name: '我', overlay: Boolean(SID), overlayToken: SID },
-        peers: fakePeers(),
-        messages: [],
+        peers,
+        messages: sayMessages(peers),
       }),
     );
     return;

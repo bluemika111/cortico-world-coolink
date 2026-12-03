@@ -29,6 +29,18 @@ const DRAGS = process.argv
   .map((a) => a.slice(7).split(',').map(Number))
   .filter((p) => p.length === 4 && p.every((n) => Number.isFinite(n)));
 const AFTER_DRAG = Number(arg('after-drag', '450'));
+/** `--drag-hold=1`：拖到最后不松手，拍「被拎着」的样子。 */
+const DRAG_HOLD = arg('drag-hold', '') === '1';
+/**
+ * `--drag-card=0 --to=900,200`：按在**第 0 个人身上**把她拖到那一点。
+ *
+ * 她自己会走动，坐标每帧都不一样，写死的 `--drag` 常常按在空地上（就成了点空气）。
+ * 这一版先问页面她现在在哪，再按在她身上。
+ */
+const DRAG_CARD = arg('drag-card', '');
+const DRAG_TO = arg('to', '')
+  .split(',')
+  .map(Number);
 /** `--block-close=1`：把 `window.close` 换成摆设，好观察「这一页决定自毁之后」的样子。 */
 const BLOCK_CLOSE = arg('block-close', '') === '1';
 const PORT = 9222 + Math.floor(Math.random() * 300);
@@ -137,6 +149,23 @@ try {
   await send('Page.navigate', { url: URL_ });
   await sleep(WAIT);
 
+  if (DRAG_CARD !== '' && DRAG_TO.length === 2) {
+    const card = await send('Runtime.evaluate', {
+      expression: `JSON.stringify((window.__live?.state().cards ?? [])[${Number(DRAG_CARD)}] ?? null)`,
+      returnByValue: true,
+    }).then((r) => JSON.parse(r.result?.value ?? 'null'));
+    if (card?.box) {
+      DRAGS.push([
+        card.box.x + card.box.w / 2,
+        card.box.y + card.box.h * 0.55,
+        DRAG_TO[0],
+        DRAG_TO[1],
+      ]);
+    } else {
+      console.log(`drag-card ${DRAG_CARD}: no figure there yet (${JSON.stringify(card)})`);
+    }
+  }
+
   for (const [x1, y1, x2, y2] of DRAGS) {
     await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x1, y: y1, buttons: 0 });
     await send('Input.dispatchMouseEvent', { type: 'mousePressed', x: x1, y: y1, button: 'left', buttons: 1, clickCount: 1 });
@@ -148,7 +177,10 @@ try {
       await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, button: 'left', buttons: 1 });
       await sleep(16);
     }
-    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', buttons: 0, clickCount: 1 });
+    // `--drag-hold=1`：停在半路不松手，好拍「被拎着」那一瞬（拍完再松，免得页面上留个按住的状态）
+    if (!DRAG_HOLD) {
+      await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x2, y: y2, button: 'left', buttons: 0, clickCount: 1 });
+    }
     await sleep(AFTER_DRAG);
   }
 
@@ -157,7 +189,18 @@ try {
     console.log(`eval ${expr}\n  => ${JSON.stringify(res.result?.value)}`);
   }
 
-  const shot = await send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+  // `--clip=x,y,w,h[,scale]`：只拍一块，用来放大看细节（气泡尾巴、影子这些几像素的东西）
+  const clip = arg('clip', '')
+    .split(',')
+    .map(Number)
+    .filter((n) => Number.isFinite(n));
+  const shot = await send('Page.captureScreenshot', {
+    format: 'png',
+    captureBeyondViewport: false,
+    ...(clip.length >= 4
+      ? { clip: { x: clip[0], y: clip[1], width: clip[2], height: clip[3], scale: clip[4] || 3 } }
+      : {}),
+  });
   await mkdir(dirname(OUT), { recursive: true });
   await writeFile(OUT, Buffer.from(shot.data, 'base64'));
   console.log(`screenshot ${OUT} (${shot.data.length} b64 chars)`);
