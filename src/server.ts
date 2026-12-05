@@ -46,6 +46,8 @@ export interface ServerDeps {
   send: (body: Record<string, unknown>) => Promise<unknown>;
   setNote: (id: unknown, note: unknown) => unknown;
   setOverlay: (on: unknown) => Promise<unknown>;
+  /** 立绘的穿透与不透明度；只写本机，不广播。 */
+  setSprite: (patch: unknown) => unknown;
   /** 媒体目录里的文件名 → 绝对路径；越界返回 null。 */
   mediaFile: (name: string) => string | null;
   /** 桌宠那边能借到的立绘包清单；没装或没开就是 null。 */
@@ -237,6 +239,16 @@ async function handle(req: IncomingMessage, res: ServerResponse, deps: ServerDep
     try {
       const body = (await readJson(req)) as Record<string, unknown>;
       json(res, 200, await deps.setOverlay(body.on));
+    } catch {
+      json(res, 400, { ok: false, error: '请求不是一个 JSON 对象' });
+    }
+    return;
+  }
+
+  if (req.method === 'POST' && path === '/api/sprite') {
+    try {
+      const body = (await readJson(req)) as Record<string, unknown>;
+      json(res, 200, deps.setSprite(body));
     } catch {
       json(res, 400, { ok: false, error: '请求不是一个 JSON 对象' });
     }

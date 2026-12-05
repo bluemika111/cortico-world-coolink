@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createServer, request, type Server } from 'node:http';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CoolinkWorld } from '../src/world.ts';
@@ -429,6 +429,62 @@ describe('World 接线', () => {
     const state = (await invoke.call(world, 'connect', 'state', [])) as Record<string, any>;
     expect(state.mode).toBe('service');
     expect(state.runningMode).toBe('broadcast');
+  });
+
+  it('立绘两项：面板能改、越界的值夹回范围、设置页一动跟着走', async () => {
+    const made = make();
+    world = made.world;
+    await world.start(host.asHost());
+    const invoke = (world as unknown as {
+      panelInvoke: (panel: string, method: string, args: unknown[]) => Promise<unknown>;
+    }).panelInvoke;
+    const read = async () =>
+      ((await invoke.call(world, 'status', 'state', [])) as Record<string, any>).self.sprite as {
+        clickThrough: boolean;
+        opacity: number;
+      };
+
+    // 默认：不穿透、不透明
+    expect(await read()).toEqual({ clickThrough: false, opacity: 1 });
+
+    const set = (await invoke.call(world, 'status', 'sprite', [{ clickThrough: true, opacity: 0.4 }])) as Record<
+      string,
+      any
+    >;
+    expect(set.ok).toBe(true);
+    expect(await read()).toEqual({ clickThrough: true, opacity: 0.4 });
+
+    // 拖动条给的边角值：夹到 0.2，不是「无效就回落到全不透明」
+    await invoke.call(world, 'status', 'sprite', [{ opacity: 0.05 }]);
+    expect((await read()).opacity).toBe(0.2);
+    await invoke.call(world, 'status', 'sprite', [{ opacity: 3 }]);
+    expect((await read()).opacity).toBe(1);
+
+    // 类型不对要报错，不要静悄悄什么都没发生
+    const bad = (await invoke.call(world, 'status', 'sprite', [{ clickThrough: 'yes' }])) as Record<string, any>;
+    expect(bad.ok).toBe(false);
+
+    // 设置页只改不透明度：右键打开的穿透得留着
+    const cfg = (made.world as unknown as { opts: { cfg: CoolinkConfigSection } }).opts.cfg;
+    await invoke.call(world, 'status', 'sprite', [{ clickThrough: true, opacity: 0.4 }]);
+    cfg.overlayOpacity = 0.8;
+    expect(await read()).toEqual({ clickThrough: true, opacity: 0.8 });
+
+    // 落盘的那份已经跟上，重启后不会又翻回右键调的 0.4
+    // （写盘是异步的，而且是先写临时文件再改名：改名之前读到的还是旧的，
+    // 所以这里要等到值对上，不能只等它能解析。）
+    let saved: Record<string, any> | null = null;
+    for (let i = 0; i < 100; i += 1) {
+      try {
+        saved = JSON.parse(readFileSync(join(dataDir, 'overlay.json'), 'utf8')) as Record<string, any>;
+      } catch {
+        saved = null;
+      }
+      if (saved?.opacity === 0.8) break;
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    expect(saved?.clickThrough).toBe(true);
+    expect(saved?.opacity).toBe(0.8);
   });
 
   it('同一来源一分钟超过 40 条就挡回去', async () => {

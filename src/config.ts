@@ -28,6 +28,21 @@ export function readOverlayScale(raw: unknown): number {
   return Math.round(n * 100) / 100;
 }
 
+/**
+ * 立绘的不透明度：1 是原样，越低越淡。
+ *
+ * 下限给 0.2 而不是 0：调到全透明等于「人还在、你看不见」，右键也点不到，
+ * 只能回设置里捞回来——那种状态没有用，只会有麻烦。
+ */
+export const OVERLAY_OPACITY_DEFAULT = 1;
+export const OVERLAY_OPACITY_MIN = 0.2;
+
+export function readOverlayOpacity(raw: unknown): number {
+  const n = typeof raw === 'number' ? raw : Number(String(raw ?? '').trim());
+  if (!Number.isFinite(n) || n < OVERLAY_OPACITY_MIN || n > 1) return OVERLAY_OPACITY_DEFAULT;
+  return Math.round(n * 100) / 100;
+}
+
 /** 立绘墙离工作区底边多少像素：避开任务栏、Dock、或者底下那排图标。 */
 export function readOverlayBottom(raw: unknown): number {
   const n = typeof raw === 'number' ? raw : Number(String(raw ?? '').trim());
@@ -71,6 +86,13 @@ export interface CoolinkConfigSection {
   overlayBottom: number;
   /** 立绘缩放。 */
   overlayScale: number;
+  /**
+   * 立绘窗彻底穿透：开着时鼠标永远落到桌面上，连她也点不到。
+   * 关着是「经过她才借」——光标落在她身上，这一页才向窗口要鼠标。
+   */
+  overlayClickThrough: boolean;
+  /** 立绘不透明度，1 是原样。 */
+  overlayOpacity: number;
   /** 非空时，消息必须带同一个口令；两台口令不同的 coo 互相看得到、说不上话。 */
   sharedSecret: string;
   /** 保留多少条聊天记录。 */
@@ -94,6 +116,8 @@ export const COOLINK_DEFAULTS: CoolinkConfigSection = {
   overlayAlign: 'center',
   overlayBottom: 0,
   overlayScale: OVERLAY_SCALE_DEFAULT,
+  overlayClickThrough: false,
+  overlayOpacity: OVERLAY_OPACITY_DEFAULT,
   sharedSecret: '',
   historyLimit: 300,
 };
@@ -208,6 +232,21 @@ export const COOLINK_CONFIG_GROUP: ConfigGroup = {
         description: '1 是原始大小，默认 0.62。她走的是整块屏幕，这一项只决定她多大。',
         minimum: OVERLAY_SCALE_MIN,
         maximum: OVERLAY_SCALE_MAX,
+        'x-hot': true,
+      },
+      'worlds.coolink.overlayClickThrough': {
+        type: 'boolean',
+        title: '鼠标穿透立绘',
+        description:
+          '开着时鼠标永远落到桌面上，连她也点不到、拎不起来——想专心干活、不想被谁挡住时用。关着是「经过她才借鼠标」：光标落在她身上才接住，旁边照常点桌面。也可以在她的立绘上按右键，当场开关。',
+        'x-hot': true,
+      },
+      'worlds.coolink.overlayOpacity': {
+        type: 'number',
+        title: '立绘不透明度',
+        description: '1 是原样，越低越淡。调到太淡会看不清她的表情。也可以在她的立绘上按右键，当场拖。',
+        minimum: OVERLAY_OPACITY_MIN,
+        maximum: 1,
         'x-hot': true,
       },
       'worlds.coolink.sharedSecret': {

@@ -186,6 +186,47 @@ const status = {
             '位置在「设置 → 互联」里调（立绘墙贴哪边 / 离底边 / 立绘大小），改完几秒内自动重开，不用手动关。',
         ),
       );
+
+      // 立绘的两项现场设置。这里写的是配置（跟 config.json 走）；
+      // 在她身上按右键也能调，那份只记在本机，两边以最近一次改动为准。
+      const sp = state.self.sprite || { clickThrough: false, opacity: 1 };
+      const saveSprite = async (values) => {
+        try {
+          await ctx.setConfig(GROUP, values);
+          await draw();
+        } catch (err) {
+          alert(`没保存上：${err && err.message ? err.message : err}`);
+        }
+      };
+      const spRow = el('div', 'display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-top:10px;font:12px/1.5 ' + SANS);
+      const passLabel = el('label', 'display:flex;align-items:center;gap:6px;cursor:pointer;');
+      const pass = el('input');
+      pass.type = 'checkbox';
+      pass.checked = sp.clickThrough === true;
+      pass.style.accentColor = '#2f7f74';
+      pass.addEventListener('change', () => void saveSprite({ 'worlds.coolink.overlayClickThrough': pass.checked }));
+      passLabel.append(pass, el('span', '', '鼠标穿透'));
+
+      const fadeLabel = el('label', 'display:flex;align-items:center;gap:8px;flex:1;min-width:190px;');
+      const fade = el('input');
+      fade.type = 'range';
+      fade.min = '0.2';
+      fade.max = '1';
+      fade.step = '0.05';
+      fade.value = String(sp.opacity ?? 1);
+      fade.style.flex = '1';
+      fade.style.accentColor = '#2f7f74';
+      const pct = el('span', 'font:12px/1.5 ' + MONO + ';' + MUTED, `${Math.round((sp.opacity ?? 1) * 100)}%`);
+      fade.addEventListener('input', () => {
+        pct.textContent = `${Math.round(Number(fade.value) * 100)}%`;
+      });
+      fade.addEventListener('change', () => void saveSprite({ 'worlds.coolink.overlayOpacity': Number(fade.value) }));
+      fadeLabel.append(el('span', '', '不透明度'), fade, pct);
+      spRow.append(passLabel, fadeLabel);
+      self.append(spRow);
+      self.append(
+        el('div', 'margin-top:5px;font:11.5px/1.5 ' + SANS + ';' + MUTED, '这两项也能在她身上按右键调，移开 5 秒自动收起。'),
+      );
       body.append(self);
 
       // 名单

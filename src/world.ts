@@ -22,7 +22,7 @@ import type {
 } from 'cortico/core/types.ts';
 import { nowIso } from 'cortico/core/util.ts';
 import { chibiSvg } from './avatar.ts';
-import { COOLINK_CONFIG_GROUP, readAlign, readMode, readOverlayBottom, readOverlayScale, readPort, type CoolinkConfigSection, type CoolinkMode } from './config.ts';
+import { COOLINK_CONFIG_GROUP, readAlign, readMode, readOverlayBottom, readOverlayOpacity, readOverlayScale, readPort, type CoolinkConfigSection, type CoolinkMode } from './config.ts';
 import { HubClient, type HubIncoming, type HubMember, type HubStatus } from './hub-client.ts';
 import { ChatLog, type ChatImageRef } from './history.ts';
 import { collectFingerprint, fingerprintSummary, lanAddresses, type HardwareFingerprint } from './identity.ts';
@@ -41,6 +41,7 @@ import {
   renderWhoami,
 } from './model-text.ts';
 import { launchOverlay, overlayUrl, type LaunchOptions, type OverlayHandle, type OverlayPlace } from './overlay.ts';
+import { readSpritePrefs, resolveSprite, writeSpritePrefs, type SpritePrefs, type SpriteValue } from './overlay-prefs.ts';
 import { displayName, PeerRegistry, type PeerRecord } from './peers.ts';
 import { PetLink } from './petlink.ts';
 import { FigureProxy } from './figureproxy.ts';
@@ -227,6 +228,8 @@ export class CoolinkWorld implements World {
   private overlayRestarting = false;
   /** 主人要的是开着还是关着。重开是异步的，中途被关掉就不能再自己开回来。 */
   private overlayWanted = false;
+  /** 右键在她身上调过的那两项；null 表示没调过，一切听配置。 */
+  private spritePrefs: SpritePrefs | null = null;
   private readonly instance = randomUUID();
   private readonly fingerprint: HardwareFingerprint;
   /** ID 档案：id、生成时间、硬件变化史。启动时从盘上读，读完就不再改。 */
@@ -342,7 +345,7 @@ export class CoolinkWorld implements World {
           id: 'status',
           title: zh ? '互联' : 'CooLink',
           description: zh ? '自己的身份、局域网里的 coo、备注和桌面立绘。' : 'Your identity, the Coos on the LAN, notes and the desktop sprites.',
-          getMethods: ['state'],
+          getMethods: ['state', 'sprite'],
         },
         {
           id: 'connect',
@@ -404,6 +407,8 @@ export class CoolinkWorld implements World {
     await this.history.load();
 
     this.hubSeq = readHubSeq(this.opts.dataDir);
+    // 右键调过的穿透 / 不透明度：比 config 新就沿用，有人改过 config 就以 config 为准。
+    this.spritePrefs = readSpritePrefs(this.opts.dataDir);
 
     const mode = readMode(this.opts.cfg.mode);
     this.startedMode = mode;
@@ -487,6 +492,7 @@ export class CoolinkWorld implements World {
         send: (body) => this.operatorSend(body),
         setNote: (id, note) => this.uiSetNote(id, note),
         setOverlay: (on) => this.uiSetOverlay(on),
+        setSprite: (patch) => this.uiSetSprite(patch),
         mediaFile: (name) => this.mediaFile(name),
         avatar: (id) => chibiSvg(id, this.avatarLabel(id)),
         figurePacks: () => this.petlink.list(),
@@ -1281,6 +1287,62 @@ export class CoolinkWorld implements World {
     return result;
   }
 
+  /**
+   * 现在生效的穿透与不透明度。
+   *
+   * 每次都重算，顺手处理「设置页改过 config」：落盘那份记着写入时的 config 快照，
+   * 对不上就说明有人从设置页动了，以 config 为准并把落盘的值跟上——
+   * 否则下次启动又会把设置页的选择翻回去。
+   */
+  private spriteConfig(): SpriteValue {
+    return {
+      clickThrough: this.opts.cfg.overlayClickThrough === true,
+      opacity: readOverlayOpacity(this.opts.cfg.overlayOpacity),
+    };
+  }
+
+  private spriteState(): SpriteValue {
+    const cfg = this.spriteConfig();
+    const resolved = resolveSprite(cfg, this.spritePrefs);
+    if (resolved.drift) {
+      // 快照记的是**配置**，不是算出来的值：这样下次启动还能认出「设置页没再动过」。
+      this.spritePrefs = { ...resolved.value, at: { ...cfg } };
+      void writeSpritePrefs(this.opts.dataDir, this.spritePrefs);
+    }
+    return resolved.value;
+  }
+
+  /**
+   * 她在桌面上被右键改了：立刻生效并落盘。
+   *
+   * 这里**不动内存里的 config**——那会造出一个「内存新、文件旧」的状态，
+   * 重启后 config 回到文件里的旧值，与快照对不上，右键调的值就被判成过期了。
+   * 所以 `at` 记的是改之前的 config，重启后仍然相等，值才留得住。
+   */
+  private uiSetSprite(patch: unknown): unknown {
+    if (!patch || typeof patch !== 'object') return { ok: false, error: '要给一个对象' };
+    const p = patch as Record<string, unknown>;
+    const current = this.spriteState();
+    let clickThrough = current.clickThrough;
+    let opacity = current.opacity;
+    if ('clickThrough' in p) {
+      if (typeof p.clickThrough !== 'boolean') return { ok: false, error: 'clickThrough 要给 true 或 false' };
+      clickThrough = p.clickThrough;
+    }
+    if ('opacity' in p) {
+      const n = typeof p.opacity === 'number' ? p.opacity : Number(p.opacity);
+      if (!Number.isFinite(n)) return { ok: false, error: 'opacity 要给数字' };
+      // 拖动条给的可能是 0.1999 这种：夹到范围里，别让「调淡一点」变成「一下变回不透明」。
+      opacity = readOverlayOpacity(Math.min(1, Math.max(0.2, n)));
+    }
+    // `at` 存的是**配置**此刻的值，不是算出来的 current：
+    // 拿 current 当快照，第二次右键改值时快照里就混进了右键自己的值，
+    // 一重启就被判成「设置页改过」，之前调的又白调了。
+    this.spritePrefs = { clickThrough, opacity, at: this.spriteConfig() };
+    void writeSpritePrefs(this.opts.dataDir, this.spritePrefs);
+    return { ok: true, sprite: { clickThrough, opacity } };
+  }
+
   /** 面板上删一条记录。真正的实现同一处，只是换个入口。 */
   private uiForget(id: unknown): unknown {
     const result = this.toolForget({ id });
@@ -1412,6 +1474,7 @@ export class CoolinkWorld implements World {
     if (panel !== 'status') throw new Error(`未知面板：${panel}`);
     if (method === 'state') return this.uiState();
     if (method === 'overlay') return this.uiSetOverlay(a.on);
+    if (method === 'sprite') return this.uiSetSprite(a);
     if (method === 'note') return this.uiSetNote(a.id, a.note);
     if (method === 'forget') return this.uiForget(a.id);
     if (method === 'hub') {
@@ -1553,6 +1616,8 @@ export class CoolinkWorld implements World {
         /** 现在这扇立绘窗的号；立绘页拿 URL 上的 sid 跟它比，对不上就自己关。 */
         overlayToken: this.overlayToken,
         overlayPlace: this.overlayPlace(),
+        /** 右键在她身上能调的那两项：生效值（可能来自右键，也可能来自配置）。 */
+        sprite: this.spriteState(),
         fingerprint: fingerprintSummary(this.fingerprint),
         identity: {
           bornAt: this.identity?.bornAt ?? '',

@@ -568,6 +568,14 @@ let lastHeard = 0;
 let host = null;
 let pack = null;
 
+/**
+ * 立绘自己的两项：鼠标穿透、不透明度。
+ *
+ * 由 `/api/state` 的 `self.sprite` 给——那是插件算好的生效值（右键调过的优先于配置）。
+ * 右键改的时候先本地生效再回写，回写失败也不弹错：下一轮轮询会把值拉回来。
+ */
+let sprite = { clickThrough: false, opacity: 1 };
+
 /** 正在被拎着的那一格；null 表示手是空的。 */
 let held = null;
 /** 光标压着的那一格。窗口的鼠标穿透就靠它决定要不要收回来。 */
@@ -633,13 +641,23 @@ function cardUnder(x, y) {
  * 租约由每 100 毫秒一次的光标上报续（见 bindPointer）。
  */
 function updateHover(x, y) {
+  // 完全穿透：不认她、也不向窗口要鼠标。点在她身上照样穿到桌面——
+  // 这正是「不想被谁挡住」时要的，别偷偷借。
+  if (sprite.clickThrough) {
+    if (hovered) {
+      hovered.el.classList.remove('hover');
+      hovered = null;
+      document.body.classList.remove('over-coo');
+    }
+    return null;
+  }
   const hit = x == null || y == null ? null : cardUnder(x, y);
   if (hit !== hovered) {
     hovered?.el.classList.remove('hover');
     hovered = hit;
     hovered?.el.classList.add('hover');
     document.body.classList.toggle('over-coo', !!hit);
-    petHost?.setInteractive?.(!!hit || !!held);
+    petHost?.setInteractive?.(!!hit || !!held || menuOpen());
   }
   return hit;
 }
@@ -829,6 +847,209 @@ function retire(reason) {
   }
 }
 
+/* ---------------- 右键菜单：穿透与不透明度 ---------------- */
+
+/**
+ * 在她身上按右键弹出来的两个开关。
+ *
+ * 为什么要放在这儿：这两项是「当场想调一下」的东西，为了少挡一点桌面翻三层设置不划算。
+ * 弹出来、移开 5 秒自己收；改了立刻生效，同时回写插件（`POST /api/sprite`），下次开窗还是这样。
+ *
+ * 一个坑：窗口平时是「按需借鼠标」的（见文件头的说明）。菜单一开就得一直租着，
+ * 否则光标从她身上移到菜单上的那一瞬间，点击就穿到桌面上去了——菜单会变成点不动的画。
+ */
+const MENU_IDLE_MS = 5000;
+
+let menu = null;
+let menuParts = null;
+let menuCard = null;
+let menuHideAt = 0;
+let menuTick = null;
+let saveTimer = null;
+let savedAt = 0;
+
+function menuOpen() {
+  return !!menu && !menu.hidden;
+}
+
+/** 光标动了一下：菜单的倒计时从头算。 */
+function menuNudge() {
+  if (menuOpen()) menuHideAt = Date.now() + MENU_IDLE_MS;
+}
+
+/**
+ * 不透明度只落在立绘上，不落在牌子与气泡上。
+ *
+ * 她淡下去是为了少挡桌面；她却刚好在说话时，那句话还得看得清。
+ * 所以走 `--fig-opacity` 这个变量，只有 `.stage` 用它（见 live.css）。
+ */
+function applySprite() {
+  const raw = Number(sprite.opacity);
+  const opacity = Number.isFinite(raw) ? Math.min(1, Math.max(0.2, raw)) : 1;
+  document.documentElement.style.setProperty('--fig-opacity', String(opacity));
+  petHost?.setInteractive?.(!sprite.clickThrough && (!!hovered || menuOpen()));
+}
+
+function buildMenu() {
+  if (menu) return;
+
+  const el = document.createElement('div');
+  el.className = 'sprite-menu';
+  el.hidden = true;
+  // 菜单自己的点击别再冒到页面上：冒过去会被当成「点在她旁边」，把菜单收了
+  el.addEventListener('pointerdown', (e) => e.stopPropagation());
+  el.addEventListener('contextmenu', (e) => e.preventDefault());
+  el.addEventListener('pointermove', menuNudge);
+
+  const head = document.createElement('div');
+  head.className = 'sm-head';
+  const who = document.createElement('b');
+  const tag = document.createElement('span');
+  tag.textContent = '立绘设置';
+  head.append(who, tag);
+
+  const passRow = document.createElement('label');
+  passRow.className = 'sm-row';
+  const passText = document.createElement('span');
+  passText.textContent = '鼠标穿透';
+  const pass = document.createElement('input');
+  pass.type = 'checkbox';
+  passRow.append(passText, pass);
+
+  const hint = document.createElement('p');
+  hint.className = 'sm-hint';
+  hint.textContent = '开着时点击直接落到桌面，她也点不到；要关回来去「设置 → 互联」。';
+
+  const fadeRow = document.createElement('label');
+  fadeRow.className = 'sm-row';
+  const fadeText = document.createElement('span');
+  fadeText.textContent = '不透明度';
+  const range = document.createElement('input');
+  range.type = 'range';
+  range.min = '0.2';
+  range.max = '1';
+  range.step = '0.05';
+  const pct = document.createElement('b');
+  pct.className = 'sm-pct';
+
+  fadeRow.append(fadeText, range, pct);
+  el.append(head, passRow, hint, fadeRow);
+  document.body.append(el);
+
+  pass.addEventListener('change', () => {
+    // 开了穿透就点不到她了：菜单立刻收，鼠标还回桌面，别让它挂在那儿点不动。
+    if (pass.checked) hideMenu();
+    setSprite({ clickThrough: pass.checked });
+  });
+  range.addEventListener('input', () => {
+    const v = Number(range.value) || 1;
+    pct.textContent = `${Math.round(v * 100)}%`;
+    sprite = { ...sprite, opacity: v };
+    applySprite();
+    saveLater();
+  });
+  range.addEventListener('change', () => saveNow());
+
+  menu = el;
+  menuParts = { who, pass, range, pct };
+}
+
+/** 本地先生效，再回写；回写失败就等下一轮轮询把值拉回来。 */
+function setSprite(patch) {
+  sprite = { ...sprite, ...patch };
+  applySprite();
+  if (menuParts) {
+    menuParts.pass.checked = sprite.clickThrough === true;
+    menuParts.range.value = String(sprite.opacity);
+    menuParts.pct.textContent = `${Math.round(sprite.opacity * 100)}%`;
+  }
+  saveLater();
+}
+
+function saveLater() {
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    saveNow();
+  }, 300);
+}
+
+function saveNow() {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  savedAt = Date.now();
+  const body = JSON.stringify({ clickThrough: sprite.clickThrough === true, opacity: sprite.opacity });
+  fetch('/api/sprite', { method: 'POST', headers: { 'content-type': 'application/json' }, body }).catch(() => {
+    /* 插件没起来 / 正在关窗：值在页面上已经生效了，下一轮还会再同步 */
+  });
+}
+
+function showMenu(card, x, y) {
+  if (!card || sprite.clickThrough) return;
+  buildMenu();
+  menuCard = card;
+  menuParts.who.textContent = card.name?.textContent || card.peerId;
+  menuParts.pass.checked = sprite.clickThrough === true;
+  menuParts.range.value = String(sprite.opacity);
+  menuParts.pct.textContent = `${Math.round(sprite.opacity * 100)}%`;
+
+  menu.hidden = false;
+  menu.classList.add('show');
+  // 先摆上去再量：隐藏的元素量出来是 0
+  const box = menu.getBoundingClientRect();
+  const left = Math.min(Math.max(8, x + 8), Math.max(8, window.innerWidth - box.width - 8));
+  const top = Math.min(Math.max(8, y - box.height - 12), Math.max(8, window.innerHeight - box.height - 8));
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+
+  menuHideAt = Date.now() + MENU_IDLE_MS;
+  if (!menuTick) {
+    menuTick = setInterval(() => {
+      if (menuOpen() && Date.now() > menuHideAt) hideMenu();
+    }, 250);
+  }
+  petHost?.setInteractive?.(true);
+}
+
+function hideMenu() {
+  if (!menu || menu.hidden) return;
+  menu.hidden = true;
+  menu.classList.remove('show');
+  menuCard = null;
+  if (menuTick) {
+    clearInterval(menuTick);
+    menuTick = null;
+  }
+  // 鼠标还回去：穿透开着就一直还着，否则看光标现在压着谁
+  petHost?.setInteractive?.(!sprite.clickThrough && !!hovered);
+}
+
+function bindMenu() {
+  document.addEventListener(
+    'contextmenu',
+    (e) => {
+      const card = cardUnder(e.clientX, e.clientY);
+      if (!card) return;
+      e.preventDefault();
+      showMenu(card, e.clientX, e.clientY);
+    },
+    true,
+  );
+
+  // 点菜单外面就收起来：菜单开着时窗口租着鼠标，这一下不会漏到桌面
+  window.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (!menuOpen()) return;
+      if (menu.contains(e.target)) return;
+      hideMenu();
+    },
+    true,
+  );
+}
+
 /** 拉一次状态，增减卡片。 */
 async function refresh() {
   if (retired) return;
@@ -844,6 +1065,20 @@ async function refresh() {
   if (SID && (self.overlayToken !== SID || self.overlay !== true)) {
     retire('这扇立绘窗已经过期');
     return;
+  }
+
+  // 穿透与不透明度以插件那份为准——但要避开「刚右键调完、回写还没到」的这一小段，
+  // 否则轮询拿旧值把手上刚拖到的位置顶回去，滑块会跳。
+  const sp = self.sprite && typeof self.sprite === 'object' ? self.sprite : null;
+  if (sp && !menuOpen() && !saveTimer && Date.now() - savedAt > 1500) {
+    const next = {
+      clickThrough: sp.clickThrough === true,
+      opacity: Math.min(1, Math.max(0.2, Number(sp.opacity) || 1)),
+    };
+    if (next.clickThrough !== sprite.clickThrough || next.opacity !== sprite.opacity) {
+      sprite = next;
+      applySprite();
+    }
   }
 
   const peers = Array.isArray(state.peers) ? state.peers : [];
@@ -1013,6 +1248,8 @@ function bindPointer() {
   /** 拎着的时候光标跑出窗口：连着几次上报不到就当她被放下了。 */
   let lost = 0;
   petHost?.onCursor?.((p) => {
+    // 光标在动：右键菜单的「移开 5 秒」重新计时
+    menuNudge();
     if (held) {
       petHost.setInteractive(true);
       lost = p ? 0 : lost + 1;
@@ -1022,9 +1259,15 @@ function bindPointer() {
       }
       return;
     }
+    // 完全穿透：光标位置照收（用来给菜单续命），但绝不把鼠标要过来。
+    if (sprite.clickThrough) {
+      petHost.setInteractive(menuOpen());
+      return;
+    }
     const hit = updateHover(p ? p.x : null, p ? p.y : null);
-    // 每次上报都续租：窗口那边只认最近 1.5 秒内要过鼠标的手
-    petHost.setInteractive(!!hit);
+    // 每次上报都续租：窗口那边只认最近 1.5 秒内要过鼠标的手。
+    // 菜单开着时必须继续租着，否则光标一离开她，菜单就点不动了。
+    petHost.setInteractive(!!hit || menuOpen());
   });
 
   document.addEventListener(
@@ -1038,6 +1281,7 @@ function bindPointer() {
   );
 
   window.addEventListener('pointermove', (e) => {
+    menuNudge();
     if (held) {
       dragTo(e);
       return;
@@ -1077,6 +1321,8 @@ async function poll() {
 
 async function boot() {
   bindPointer();
+  bindMenu();
+  applySprite();
   await loadFigureHost();
   loop();
   // 第一轮就是首次刷新：立绘墙一开就有人，之后按节奏自己转
@@ -1095,6 +1341,8 @@ window.__live = {
     pumping,
     held: held ? held.card.peerId : null,
     hovered: hovered ? hovered.peerId : null,
+    sprite: { ...sprite },
+    menu: menuOpen() ? menuCard?.peerId ?? '' : null,
     rows: [...sprites.values()].map((s) => ({
       id: s.peerId,
       scheme: s.scheme,

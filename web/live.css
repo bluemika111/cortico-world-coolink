@@ -71,6 +71,12 @@ body[data-retired] #empty { display: none; }
   inset: 0;
   /* 帧里的 CSP 是 sandbox，iframe 自己透明 */
   background: transparent;
+  /*
+   * 不透明度只淡立绘，不淡名字牌和气泡：她淡下去是为了少挡桌面，
+   * 但她正在说话时，那句话还得看得清。变量由 live.js 的 applySprite 改。
+   */
+  opacity: var(--fig-opacity, 1);
+  transition: opacity .18s ease-out;
 }
 
 .coo iframe {
@@ -231,3 +237,96 @@ body.holding * { cursor: grabbing !important; }
 }
 
 #empty[hidden] { display: none; }
+
+/* ---------------- 在她身上按右键弹出来的设置 ---------------- */
+
+/*
+ * 两层考虑：立绘窗本身是透明的，菜单不能太透（透过去就看见桌面图标，字读不清）；
+ * 但也不能是纯色块，立在桌面上像一块贴纸。所以深色 + 模糊 + 细边。
+ */
+.sprite-menu {
+  position: fixed;
+  z-index: 900;
+  left: 0;
+  top: 0;
+  min-width: 238px;
+  padding: 12px 13px 11px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, .14);
+  background: rgba(22, 24, 32, .94);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, .44);
+  color: var(--ink);
+  font: 12px/1.5 var(--sans);
+  backdrop-filter: blur(10px);
+  opacity: 0;
+  transform: translateY(4px) scale(.985);
+  transition: opacity .12s ease-out, transform .12s ease-out;
+}
+
+.sprite-menu.show { opacity: 1; transform: none; }
+.sprite-menu[hidden] { display: none; }
+
+.sm-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 9px;
+}
+
+.sm-head b {
+  max-width: 152px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.sm-head span {
+  margin-left: auto;
+  color: var(--ink-dim);
+  font-size: 11px;
+  flex: none;
+}
+
+.sm-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 0;
+  cursor: pointer;
+}
+
+.sm-row > span { flex: none; min-width: 60px; }
+
+.sm-row input[type="checkbox"] {
+  margin-left: auto;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--on);
+  cursor: pointer;
+}
+
+.sm-range {
+  flex: 1;
+  min-width: 80px;
+  height: 4px;
+  accent-color: var(--on);
+  cursor: pointer;
+}
+
+.sm-pct {
+  flex: none;
+  min-width: 36px;
+  text-align: right;
+  color: var(--ink-dim);
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+}
+
+.sm-hint {
+  margin: 1px 0 7px;
+  color: var(--ink-dim);
+  font-size: 11px;
+  line-height: 1.45;
+}

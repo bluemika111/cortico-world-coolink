@@ -124,6 +124,38 @@ describe('立绘墙那一页', () => {
     expect(src).toMatch(/update\(peer, said\)/);
     expect(src).toContain('const heard = String(said?.text');
   });
+
+  it('在她身上按右键，能改穿透和不透明度，移开 5 秒收起来', () => {
+    const src = read('web/live.js');
+    expect(src).toContain("el.className = 'sprite-menu'");
+    expect(src).toContain('鼠标穿透');
+    expect(src).toContain('不透明度');
+    // 5 秒没人动才收，不是一移开就闪没
+    expect(src).toMatch(/MENU_IDLE_MS = 5000/);
+    expect(src).toContain('menuNudge');
+    // 菜单自己的点击不能漏到页面上，否则点一下复选框菜单就没了
+    expect(src).toContain('e.stopPropagation()');
+    // 开了穿透就点不到她：菜单立刻收，鼠标还给桌面
+    expect(src).toMatch(/if \(pass\.checked\) hideMenu\(\)/);
+  });
+
+  it('不透明度只淡立绘，不淡牌子与气泡', () => {
+    const css = read('web/live.css');
+    const src = read('web/live.js');
+    // 变量挂在 .stage 上：她正在说话时，那句话还得看得清
+    expect(css).toContain('var(--fig-opacity, 1)');
+    const stageBlock = css.slice(css.indexOf('.coo .stage'), css.indexOf('}', css.indexOf('.coo .stage')));
+    expect(stageBlock).toContain('--fig-opacity');
+    expect(src).not.toMatch(/document\.body\.style\.opacity/);
+    expect(src).toContain("setProperty('--fig-opacity'");
+  });
+
+  it('穿透开着时不再向宿主借鼠标', () => {
+    const src = read('web/live.js');
+    expect(src).toMatch(/setInteractive\?\.\(!sprite\.clickThrough/);
+    // 开着穿透时右键菜单也开不出来，这点要在提示里说清楚去哪关
+    expect(src).toContain('要关回来去「设置 → 互联」');
+  });
 });
 
 describe('设置面板那一页', () => {
