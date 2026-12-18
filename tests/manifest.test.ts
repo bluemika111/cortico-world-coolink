@@ -3,7 +3,7 @@
  * 这里直接调用同一批函数——manifest 解析、自描述比对——把检查留在测试里。
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EXTENSION_API_VERSIONS, parseExtensionManifest } from 'cortico/extensions/manifest.ts';
@@ -43,6 +43,29 @@ describe('扩展契约', () => {
 
   it('describe.json 会随包发布', () => {
     expect(pkg.files).toContain('describe.json');
+  });
+
+  it('标签在词表里，图标文件也在包里', () => {
+    const tags = (pkg.cortico as { tags?: unknown }).tags;
+    expect(Array.isArray(tags)).toBe(true);
+    const list = tags as string[];
+    expect(list.length).toBeGreaterThan(0);
+    // 词表来自资料/TAGS.md；作者不能自封官方标注，这里只查普通/提示标签的常见取值
+    const known = new Set([
+      'im', 'qq', 'streaming', 'game', 'internet', 'browser', 'video', 'voice',
+      'computer-use', 'real-world', 'apps', 'memory', 'companion', 'creative',
+      'diagnostics', 'local', 'external-setup', 'requires-key',
+      'experimental', 'internal-state', 'requires-extension', 'high-cost', 'unofficial-api',
+      'unsafe', 'sensitive-data', 'injection-risk',
+    ]);
+    for (const tag of list) expect(known.has(tag), `未知标签 ${tag}`).toBe(true);
+
+    const icon = (pkg.cortico as { icon?: unknown }).icon;
+    expect(typeof icon).toBe('string');
+    const file = join(pkgDir, icon as string);
+    expect(existsSync(file)).toBe(true);
+    // 市场只收 512KB 以内的图标
+    expect(statSync(file).size).toBeLessThan(512 * 1024);
   });
 
   it('每个工具的说明都是英文且不空', () => {

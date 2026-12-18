@@ -296,7 +296,9 @@ describe('World 接线', () => {
     const report = host.events.find((e) => e.type === 'coolink.owner.sent');
     expect(report).toBeTruthy();
     expect(report!.text).toContain('主人替你发了话');
-    expect(report!.text).toContain('小海');
+    // 这是内部事件：只写本地能确认的叫法（备注或 ID），不搬对方自报的名字。
+    expect(report!.text).toContain('COO-CCCCC-CCCCC');
+    expect(report!.text).not.toContain('小海');
     expect(report!.text).toContain('在吗，帮我看一下那个开关');
     // 得说清楚已经发出去了，不然她会当成待办再发一遍
     expect(report!.text).toContain('不用再发一遍');

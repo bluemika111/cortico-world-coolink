@@ -39,6 +39,8 @@ import {
   renderOwnerSent,
   renderSendReceipt,
   renderWhoami,
+  sanitizeLine,
+  stampText,
 } from './model-text.ts';
 import { launchOverlay, overlayUrl, type LaunchOptions, type OverlayHandle, type OverlayPlace } from './overlay.ts';
 import { readSpritePrefs, resolveSprite, writeSpritePrefs, type SpritePrefs, type SpriteValue } from './overlay-prefs.ts';
@@ -656,7 +658,8 @@ export class CoolinkWorld implements World {
     const others = this.peers.online().filter((p) => p.via === 'hub').length;
     if (this.hubStatus === 'online') return `已连上 ${url}，房里还有 ${others} 个 coo`;
     if (this.hubStatus === 'connecting') return `正在连 ${url}`;
-    if (this.hubStatus === 'backoff') return `没连上 ${url}（${this.hubDetail}），正在重试`;
+    // 这句会进环境提示词与内部事件：服务端返回的文字只当单行的一小段错误说明。
+    if (this.hubStatus === 'backoff') return `没连上 ${url}（${sanitizeLine(this.hubDetail, 120)}），正在重试`;
     return `服务端已关闭（${url}）`;
   }
 
@@ -753,6 +756,8 @@ export class CoolinkWorld implements World {
   private async ingest(msg: IncomingMessage, address: string, via: 'lan' | 'hub'): Promise<string | null> {
     if (msg.from === this.selfId) return null;
     if (!this.seen.add(msg.id)) return null;
+    // 服务端转发的名字没经过 parseMessage；统一在这里清一遍，别让带换行的名字进正文。
+    msg = { ...msg, name: cleanName(msg.name, msg.from) };
     if (this.tooFast(msg.from)) {
       this.host?.log.warn('互联：同一来源发得太密，先丢掉这条', { from: msg.from });
       return '发得太密了，等一分钟';
@@ -1594,7 +1599,7 @@ export class CoolinkWorld implements World {
       return {
         id: entry.id,
         at: entry.at,
-        clock: clockText(entry.at, timezone),
+        clock: stampText(entry.at, timezone),
         peerId: entry.peerId,
         peerName: peer ? displayName(peer) : entry.note || entry.peerName,
         outgoing: entry.outgoing,

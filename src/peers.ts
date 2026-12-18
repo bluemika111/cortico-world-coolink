@@ -87,7 +87,7 @@ export class PeerRegistry {
     if (!existing) {
       const peer: PeerRecord = {
         id: a.id,
-        name: a.name,
+        name: cleanName(a.name, a.id),
         note: '',
         address,
         port: a.port,
@@ -109,8 +109,9 @@ export class PeerRegistry {
       return { peer, isNew: true, cameOnline: true, renamedFrom: null };
     }
     const wasOnline = existing.online;
-    const renamedFrom = existing.name && existing.name !== a.name ? existing.name : null;
-    existing.name = a.name;
+    const incomingName = cleanName(a.name, a.id);
+    const renamedFrom = existing.name && existing.name !== incomingName ? existing.name : null;
+    existing.name = incomingName;
     existing.address = address;
     existing.port = a.port;
     existing.via = via;

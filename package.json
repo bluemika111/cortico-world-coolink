@@ -1,6 +1,6 @@
 {
   "name": "cortico-world-coolink",
-  "version": "0.3.14",
+  "version": "0.3.15",
   "type": "module",
   "description": "Cortico World: discover or meet other Coos through a hub, chat with text and pictures, and put their sprites on the desktop",
   "license": "MIT",
@@ -39,9 +39,13 @@
         "description": "Coos on the same LAN that install this extension see each other and talk, with text and pictures. Each Coo has a stable hardware-derived ID, you can put a note on any ID, and their sprites can float on the desktop."
       }
     },
-    "tags": [],
+    "tags": [
+      "im",
+      "experimental"
+    ],
     "describe": "describe.json",
-    "webUiClient": "./webui/client.js"
+    "webUiClient": "./webui/client.js",
+    "icon": "assets/icon.png"
   },
   "files": [
     "src",
@@ -51,7 +55,8 @@
     "README.md",
     "CHANGELOG.md",
     "LICENSE",
-    "describe.json"
+    "describe.json",
+    "assets"
   ],
   "publishConfig": {
     "access": "public"

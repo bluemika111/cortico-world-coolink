@@ -28,22 +28,89 @@ export function dayText(ms: number, timezone: string): string {
   }).format(new Date(ms));
 }
 
-export function peerLine(peer: PeerRecord, timezone: string): string {
+/**
+ * 12月18日 21:05 —— 聊天记录用这个。
+ *
+ * 只给「几点几分」在翻旧记录时等于没有信息：昨天 21:05 和今天 21:05 长得一样。
+ * 不是今年的再带上年份。
+ */
+export function stampText(ms: number, timezone: string): string {
+  const parts = new Intl.DateTimeFormat('zh-CN', {
+    timeZone: timezone,
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false,
+  }).formatToParts(new Date(ms));
+  const get = (type: string): string => parts.find((p) => p.type === type)?.value ?? '';
+  const thisYear = new Intl.DateTimeFormat('en-US', { timeZone: timezone, year: 'numeric' }).format(new Date());
+  const year = get('year');
+  const head =
+    year === thisYear
+      ? `${Number(get('month'))}月${Number(get('day'))}日`
+      : `${year}年${Number(get('month'))}月${Number(get('day'))}日`;
+  return `${head} ${get('hour')}:${get('minute')}`;
+}
+
+/**
+ * 只留这台机器上能自己确认的叫法。
+ *
+ * 备注是本地写的（操作者或她自己），名字是**对方自报的**——对方爱填什么填什么。
+ * 所以凡是进内部事件、进系统前缀的文字，一律用这个函数：没备注就只留 ID，
+ * 不把一段别人写的字塞进「她自己的上下文」里。
+ */
+export function localLabel(peer: { id: string; note: string }): string {
+  return peer.note ? peer.note : `未备注的 ${peer.id}`;
+}
+
+/** 单行化：去掉控制字符、折行，截到上限。给会进提示词或事件正文的第三方文字用。 */
+export function sanitizeLine(raw: unknown, max = 160): string {
+  if (typeof raw !== 'string') return '';
+  const text = raw
+    .replace(/[\u0000-\u001f\u007f\u200b-\u200f\u2028\u2029]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return text.slice(0, max);
+}
+
+/**
+ * `withLast` 默认带上最后一句。
+ *
+ * 环境提示词传 false：那里是系统前缀，不该出现对方写的整句话；
+ * 工具回执保留，因为那是她自己查的，看得到原文才有用。
+ */
+export function peerLine(peer: PeerRecord, timezone: string, withLast = true): string {
   const state = peer.online ? '在线' : `离线（最后出现 ${dayText(peer.lastSeen, timezone)}）`;
   const parts = [`${displayName(peer)}（${peer.id}）`, state];
-  if (peer.note && peer.note !== peer.name) parts.push(`自称 ${peer.name}`);
+  if (peer.note && peer.note !== peer.name) parts.push(`自称 ${sanitizeLine(peer.name, 40)}`);
   // 服务模式下没有直连地址：人是从服务端成员表里看到的，说清楚免得她去连 host:0。
   if (peer.online && peer.via === 'hub') parts.push(`经由服务端 ${peer.address}`);
   else if (peer.online && peer.address) parts.push(`${peer.address}:${peer.port}`);
-  if (peer.owner) parts.push(`主人 ${peer.owner}`);
-  if (peer.lastText) parts.push(`最后一句 ${clockText(peer.lastAt, timezone)}「${peer.lastText}」`);
+  if (peer.owner) parts.push(`主人 ${sanitizeLine(peer.owner, 40)}`);
+  if (withLast && peer.lastText) parts.push(`最后一句 ${clockText(peer.lastAt, timezone)}「${peer.lastText}」`);
   return parts.join(' · ');
 }
 
-/** 环境提示词里的名单。一个人都没有时也要说清楚，不能留空让模型猜。 */
+/** 环境提示词里的人：备注、ID、在线、地址。没有备注就只写 ID，不搬对方自报的名字。 */
+function promptLine(peer: PeerRecord, timezone: string): string {
+  const state = peer.online ? '在线' : `离线（最后出现 ${dayText(peer.lastSeen, timezone)}）`;
+  const parts = [localLabel(peer), peer.id, state];
+  if (peer.online && peer.via === 'hub') parts.push(`经由服务端 ${peer.address}`);
+  else if (peer.online && peer.address) parts.push(`${peer.address}:${peer.port}`);
+  return `- ${parts.join(' · ')}`;
+}
+
+/**
+ * 环境提示词里的名单。一个人都没有时也要说清楚，不能留空让模型猜。
+ *
+ * 这里刻意不写对方自报的名字，也不写最后一句：那是别人写的字，
+ * 系统前缀里只放本地能确认的东西。想知道她们自称什么，用 `coolink_peers`。
+ */
 export function peerList(peers: readonly PeerRecord[], timezone: string): string {
   if (!peers.length) return '现在局域网里还没有别的 coo。';
-  return peers.map((p) => `- ${peerLine(p, timezone)}`).join('\n');
+  return peers.map((p) => promptLine(p, timezone)).join('\n');
 }
 
 export function renderIncoming(msg: IncomingMessage, note: string, timezone: string): string {
@@ -78,7 +145,8 @@ export function renderOwnerSent(input: {
   at: number;
 }): string {
   const who = input.owner || '主人';
-  const names = input.peers.map((p) => `${displayName(p)}（${p.id}）`).join('、');
+  // 只写本地叫法：这条是内部事件，不能把对方自报的名字搬进来。
+  const names = input.peers.map((p) => `${localLabel(p)}（${p.id}）`).join('、');
   const when = clockText(input.at, input.timezone);
   const head = input.broadcast ? `${when} 广播给 ${names}` : `${when} 发给 ${names}`;
   const lines: string[] = [`【主人替你发了话】${head}，用的是你的名义。`];
@@ -145,7 +213,7 @@ export function renderHistory(
   if (!rows.length) return '还没有聊天记录。';
   return rows
     .map((r) => {
-      const when = clockText(r.at, timezone);
+      const when = stampText(r.at, timezone);
       const who = r.outgoing
         ? `${r.actor === 'human' ? '主人' : '我'} → ${r.to}`
         : `${r.from}${r.actor === 'human' ? ' 的主人' : ''} → 我`;
