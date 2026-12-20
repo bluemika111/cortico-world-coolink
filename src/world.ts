@@ -961,7 +961,9 @@ export class CoolinkWorld implements World {
         at: this.clock(),
       }),
       { trigger: 'piggyback' },
-      { origin: 'internal' },
+      // 正文是主人在聊天页上敲的字——对她来说那是别人写的聊天内容，不是她自己的话。
+      // 走 external：经 external_event_frame 投递，不会被当成内部指令或她自己的发言。
+      { origin: 'external' },
     );
   }
 

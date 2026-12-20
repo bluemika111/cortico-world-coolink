@@ -145,7 +145,7 @@ export function renderOwnerSent(input: {
   at: number;
 }): string {
   const who = input.owner || '主人';
-  // 只写本地叫法：这条是内部事件，不能把对方自报的名字搬进来。
+  // 只写本地叫法：正文里带着主人敲的原话，不能再把对方自报的名字也搬进来。
   const names = input.peers.map((p) => `${localLabel(p)}（${p.id}）`).join('、');
   const when = clockText(input.at, input.timezone);
   const head = input.broadcast ? `${when} 广播给 ${names}` : `${when} 发给 ${names}`;
