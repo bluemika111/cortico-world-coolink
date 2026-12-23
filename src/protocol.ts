@@ -158,7 +158,7 @@ export function parseMessage(raw: unknown, now: number): ParseResult {
   if (!raw || typeof raw !== 'object') return { ok: false, reason: 'body is not a JSON object' };
   const o = raw as Record<string, unknown>;
   const from = normalizeId(o.from);
-  if (!from) return { ok: false, reason: 'from is not a CooLink id' };
+  if (!from) return { ok: false, reason: 'from is not a Coo Mesh id' };
   const id = typeof o.id === 'string' && o.id.length <= 80 ? o.id : '';
   if (!id) return { ok: false, reason: 'message id is missing' };
 

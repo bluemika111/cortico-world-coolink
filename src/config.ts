@@ -1,12 +1,12 @@
 import type { ConfigGroup } from 'cortico/core/types.ts';
 
 /** 两种客户端模式。广播模式人人都是房主；服务模式连一个统一的 hub。 */
-export type CoolinkMode = 'broadcast' | 'service';
+export type MeshMode = 'broadcast' | 'service';
 
 /** 立绘墙贴在工作区哪一边。 */
 export type OverlayAlign = 'left' | 'center' | 'right';
 
-export function readMode(raw: unknown): CoolinkMode {
+export function readMode(raw: unknown): MeshMode {
   return raw === 'service' ? 'service' : 'broadcast';
 }
 
@@ -51,17 +51,17 @@ export function readOverlayBottom(raw: unknown): number {
 }
 
 /**
- * config.json 的 worlds.coolink 段。键扁平，WebUI 的配置接口写不了对象。
+ * config.json 的 worlds.mesh 段。键扁平，WebUI 的配置接口写不了对象。
  * 这里读的是活引用，除端口（监听时定下）外都可以在运行中改。
  */
-export interface CoolinkConfigSection {
+export interface MeshConfigSection {
   enabled: boolean;
   /** 自己对外显示的名字；空串用主机名。 */
   name: string;
   /** 主人怎么称呼。主人广播时用这个名字。 */
   ownerName: string;
   /** 客户端模式：广播（人人都是房主）或服务（连统一服务端）。 */
-  mode: CoolinkMode;
+  mode: MeshMode;
   /** 服务模式的地址，形如 ws://192.168.1.42:45880/v1/socket。 */
   hubUrl: string;
   /** 服务模式的共享口令，要和 hub 上的一致。 */
@@ -99,7 +99,7 @@ export interface CoolinkConfigSection {
   historyLimit: number;
 }
 
-export const COOLINK_DEFAULTS: CoolinkConfigSection = {
+export const MESH_DEFAULTS: MeshConfigSection = {
   enabled: false,
   name: '',
   ownerName: '',
@@ -122,53 +122,53 @@ export const COOLINK_DEFAULTS: CoolinkConfigSection = {
   historyLimit: 300,
 };
 
-export const COOLINK_CONFIG_GROUP: ConfigGroup = {
-  id: 'world:coolink',
-  owner: 'world:coolink',
+export const MESH_CONFIG_GROUP: ConfigGroup = {
+  id: 'world:mesh',
+  owner: 'world:mesh',
   schema: {
     type: 'object',
     title: '互联',
     description: '让装了它的 coo 互相看见、互相说话。广播模式：同一局域网、发现端口一致即可直连。服务模式：都连同一个服务端，由它转发。',
     properties: {
-      'worlds.coolink.name': {
+      'worlds.mesh.name': {
         type: 'string',
         title: '我的名字',
         description: '别人看到的名字。留空就用这台电脑的主机名。',
         'x-hot': true,
       },
-      'worlds.coolink.ownerName': {
+      'worlds.mesh.ownerName': {
         type: 'string',
         title: '主人称呼',
         description: '你在这台 Coo 里的称呼。主人广播时，别人会看到「这个称呼 的主人说：…」。留空就用主机名。',
         'x-hot': true,
       },
-      'worlds.coolink.mode': {
+      'worlds.mesh.mode': {
         type: 'string',
         title: '客户端模式',
         description: '广播：局域网里人人都是房主，互相发现、直连。服务：连一个统一的服务端，由它转发。两种模式的消息格式一样。',
         enum: ['broadcast', 'service'],
         'x-hot': false,
       },
-      'worlds.coolink.hubUrl': {
+      'worlds.mesh.hubUrl': {
         type: 'string',
         title: '服务端地址',
         description: '服务模式必填，形如 ws://192.168.1.42:45880/v1/socket。填了地址但模式还是广播时不起作用。',
         'x-hot': false,
       },
-      'worlds.coolink.hubToken': {
+      'worlds.mesh.hubToken': {
         type: 'string',
         title: '服务端口令',
         description: '服务端的共享口令，要和服务端 config.json 里的 token 完全一样。改了要重启扩展。',
         'x-hot': false,
         'x-warning': true,
       },
-      'worlds.coolink.idSalt': {
+      'worlds.mesh.idSalt': {
         type: 'string',
         title: 'ID 盐',
         description: 'ID 第一次启动时按硬件特征算出，之后锁在数据目录的 identity.json 里——换网卡、加内存、改主机名、升级扩展都不会变。这个盐是唯一能让 ID 变的开关：填上去等于换一个新身份；硬件完全相同的虚拟机也靠它区分。',
         'x-hot': false,
       },
-      'worlds.coolink.discoveryPort': {
+      'worlds.mesh.discoveryPort': {
         type: 'integer',
         title: '发现端口（UDP）',
         description: '同一局域网里的 coo 必须填一样的数。改了要重启扩展。',
@@ -176,7 +176,7 @@ export const COOLINK_CONFIG_GROUP: ConfigGroup = {
         maximum: 65535,
         'x-hot': false,
       },
-      'worlds.coolink.port': {
+      'worlds.mesh.port': {
         type: 'integer',
         title: '聊天端口（HTTP）',
         description: '接受消息的端口。被占用时自动向后找。改了要重启扩展。',
@@ -184,33 +184,33 @@ export const COOLINK_CONFIG_GROUP: ConfigGroup = {
         maximum: 65535,
         'x-hot': false,
       },
-      'worlds.coolink.announce': {
+      'worlds.mesh.announce': {
         type: 'boolean',
         title: '广播自己的存在',
         description: '每隔几秒在局域网里喊一声，别人才能发现你。关掉后只能收到主动找上来的人。',
         'x-hot': true,
       },
-      'worlds.coolink.wakeOnMessage': {
+      'worlds.mesh.wakeOnMessage': {
         type: 'boolean',
         title: '收到消息就叫醒她',
         description: '开着时来消息立刻递给她；关着时只排队，等她下次活动时一并看到。',
         'x-hot': true,
       },
-      'worlds.coolink.reportOwnerMessage': {
+      'worlds.mesh.reportOwnerMessage': {
         type: 'boolean',
         title: '上报主人消息',
         description:
           '主人在聊天页上以她的名义发出去的话，也递给她看一眼——不然对方回话时她不知道前因。开着不影响发送，只是多一条「我已经替你说过这个了」。',
         'x-hot': true,
       },
-      'worlds.coolink.autoOverlay': {
+      'worlds.mesh.autoOverlay': {
         type: 'boolean',
         title: '启动时把立绘放到桌面',
         description:
           '在桌面上放一层透明立绘，每个在线的 coo 一个会动的人，能在整块屏幕上自己走；鼠标能把她拎起来、甩出去。只在 Windows 上可用。',
         'x-hot': true,
       },
-      'worlds.coolink.overlayAlign': {
+      'worlds.mesh.overlayAlign': {
         type: 'string',
         title: '立绘起手站哪边',
         description:
@@ -218,7 +218,7 @@ export const COOLINK_CONFIG_GROUP: ConfigGroup = {
         enum: ['left', 'center', 'right'],
         'x-hot': true,
       },
-      'worlds.coolink.overlayBottom': {
+      'worlds.mesh.overlayBottom': {
         type: 'integer',
         title: '立绘墙离底边（像素）',
         description: '离工作区底边多高。挡住任务栏或图标时往上抬，0 表示贴着底边。',
@@ -226,7 +226,7 @@ export const COOLINK_CONFIG_GROUP: ConfigGroup = {
         maximum: 800,
         'x-hot': true,
       },
-      'worlds.coolink.overlayScale': {
+      'worlds.mesh.overlayScale': {
         type: 'number',
         title: '立绘大小',
         description: '1 是原始大小，默认 0.62。她走的是整块屏幕，这一项只决定她多大。',
@@ -234,14 +234,14 @@ export const COOLINK_CONFIG_GROUP: ConfigGroup = {
         maximum: OVERLAY_SCALE_MAX,
         'x-hot': true,
       },
-      'worlds.coolink.overlayClickThrough': {
+      'worlds.mesh.overlayClickThrough': {
         type: 'boolean',
         title: '鼠标穿透立绘',
         description:
           '开着时鼠标永远落到桌面上，连她也点不到、拎不起来——想专心干活、不想被谁挡住时用。关着是「经过她才借鼠标」：光标落在她身上才接住，旁边照常点桌面。也可以在她的立绘上按右键，当场开关。',
         'x-hot': true,
       },
-      'worlds.coolink.overlayOpacity': {
+      'worlds.mesh.overlayOpacity': {
         type: 'number',
         title: '立绘不透明度',
         description: '1 是原样，越低越淡。调到太淡会看不清她的表情。也可以在她的立绘上按右键，当场拖。',
@@ -249,14 +249,14 @@ export const COOLINK_CONFIG_GROUP: ConfigGroup = {
         maximum: 1,
         'x-hot': true,
       },
-      'worlds.coolink.sharedSecret': {
+      'worlds.mesh.sharedSecret': {
         type: 'string',
         title: '口令（广播模式）',
         description: '广播模式下填了就只收发同一口令的消息。留空表示局域网里谁都收。服务模式用上面的「服务端口令」，这个字段不参与。',
         'x-hot': true,
         'x-warning': true,
       },
-      'worlds.coolink.historyLimit': {
+      'worlds.mesh.historyLimit': {
         type: 'integer',
         title: '保留聊天条数',
         description: '聊天记录和 coo_history 能看到多少条。',

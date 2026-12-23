@@ -53,6 +53,7 @@ export const ID_VERSION = 1;
 
 export function idPayload(fp: HardwareFingerprint, salt = ''): string {
   return [
+    // 身份哈希标签故意保留旧名 coolink/1：改名 Coo Mesh 不能让已经算出来的 ID 变掉。
     `coolink/${ID_VERSION}`,
     fp.platform,
     fp.arch,

@@ -204,7 +204,7 @@ const status = {
       pass.type = 'checkbox';
       pass.checked = sp.clickThrough === true;
       pass.style.accentColor = '#2f7f74';
-      pass.addEventListener('change', () => void saveSprite({ 'worlds.coolink.overlayClickThrough': pass.checked }));
+      pass.addEventListener('change', () => void saveSprite({ 'worlds.mesh.overlayClickThrough': pass.checked }));
       passLabel.append(pass, el('span', '', '鼠标穿透'));
 
       const fadeLabel = el('label', 'display:flex;align-items:center;gap:8px;flex:1;min-width:190px;');
@@ -220,7 +220,7 @@ const status = {
       fade.addEventListener('input', () => {
         pct.textContent = `${Math.round(Number(fade.value) * 100)}%`;
       });
-      fade.addEventListener('change', () => void saveSprite({ 'worlds.coolink.overlayOpacity': Number(fade.value) }));
+      fade.addEventListener('change', () => void saveSprite({ 'worlds.mesh.overlayOpacity': Number(fade.value) }));
       fadeLabel.append(el('span', '', '不透明度'), fade, pct);
       spRow.append(passLabel, fadeLabel);
       self.append(spRow);
@@ -316,8 +316,8 @@ const status = {
   },
 };
 
-const GROUP = 'world:coolink';
-const K = (key) => `worlds.coolink.${key}`;
+const GROUP = 'world:mesh';
+const K = (key) => `worlds.mesh.${key}`;
 
 function modeText(mode) {
   return mode === 'service' ? '服务模式（连一个服务端）' : '广播模式（局域网直连）';

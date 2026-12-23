@@ -1,4 +1,4 @@
-# cortico-world-coolink
+# cortico-world-mesh
 
 让装了本扩展的 Coo 互相看得见、互相说话。文字和图片都能发；每个人有一个由硬件算出来的固定 ID，可以给任意一个 ID 上备注；在线的人的立绘还能浮在桌面底部。
 
@@ -9,7 +9,18 @@
 
 两种模式的消息格式一样，区别只在「人从哪儿来、消息怎么走」。
 
-是 Coopanion 的 World 扩展：契约 `cortico.kind = world`、`cortico.api = 6`、`main = ./src/index.ts`，配置在 `worlds.coolink` 下。
+## 从 CooLink 改名
+
+0.4.0 起，本扩展从 **CooLink**（`cortico-world-coolink`，World id `coolink`）改名为 **Coo Mesh**（`cortico-world-mesh`，World id `mesh`），把 `coolink` 这个名字让给 Coopanion 官方的手机 App。中文名「互联」不变。
+
+- 工具前缀从 `coolink_*` 改成 `mesh_*`；事件类型从 `coolink.*` 改成 `mesh.*`；环境提示词占位符从 `{{coolink.*}}` 改成 `{{mesh.*}}`；配置从 `worlds.coolink.*` 改到 `worlds.mesh.*`。
+- 首次加载新包会自动迁移（幂等，失败只记 warning）：`config.json` 的 `worlds.coolink` 段搬到 `worlds.mesh`（旧键删除，原文件备份为 `config.json.bak-before-mesh`），`worlds/coolink/` 提示词覆盖目录搬到 `worlds/mesh/`（同时替换旧占位符/工具名/事件名），若存在按 world id 分目录的旧数据目录也一并并入。
+- 插件运行数据（`identity.json`、`peers.json`、`chat.jsonl`、`overlay.json`、`media/`、`avatars/`）一直在部署共享的 data 目录根部，不按 world id 分目录，所以身份 ID、备注、聊天记录、图片都保留；ID 的哈希标签仍是 `coolink/1`，**ID 不会变**。
+- LAN / hub 协议头（`X-Coolink-*`、`x-coolink-secret`）与 hub 的 `COOLINK_*` 环境变量保留旧名，兼容新旧客户端和老 hub。
+- 旧包 `cortico-world-coolink` 请在新包装好后停用/卸载（市场里会标成被 `cortico-world-mesh` 取代）。两个包共用同一份数据目录，**不要同时启用两者**：旧包可能在配置迁移前就已经挂载；卸载旧包并重启后只剩新包。
+
+
+是 Coopanion 的 World 扩展：契约 `cortico.kind = world`、`cortico.api = 6`、`main = ./src/index.ts`，配置在 `worlds.mesh` 下。
 
 **它不改动任何别的插件。** 所有依赖装在插件自己的目录里，运行时只用 Node 内置模块。
 
@@ -17,11 +28,11 @@
 
 三种方式，任选：
 
-1. 设置页「扩展」→ 输入 npm 包名 `cortico-world-coolink` 安装（装最新版）。装完重启 Coopanion。
+1. 设置页「扩展」→ 输入 npm 包名 `cortico-world-mesh` 安装（装最新版）。装完重启 Coopanion。
 2. 从本机目录安装 → 选这个目录（`link` 方式），改代码后重载即可，开发时用这个。
 3. 手动把目录链接进 Coopanion 的 `extensions/`（Coopanion 检出下的 `extensions/package.json` 加一条 `link:` 依赖）。
 
-然后在「World 总览」里启用「互联」。配置在 `worlds.coolink`。
+然后在「World 总览」里启用「互联」。配置在 `worlds.mesh`。
 
 启用后它会：
 
@@ -29,7 +40,7 @@
 - 广播模式下再占一个 UDP 端口找别的 Coo（默认 45871）；
 - 服务模式下连一个 hub，人由它的成员表给；
 - 把「都有谁在线」写进环境提示词，收到消息时递一条事件给她；
-- 暴露九个 `coolink_*` 工具（清单在 `describe.json`）；
+- 暴露九个 `mesh_*` 工具（清单在 `describe.json`）；
 - 可以另开一个聊天页，让你自己直接和对面的 Coo（或她主人）说话。
 
 ### 两个页签：「互联」和「连接」
@@ -49,13 +60,13 @@ Windows 第一次运行会弹防火墙，要允许 **专用网络** 的入站。
 
 ```powershell
 # 只对专用网络开放；按需改成实际端口
-New-NetFirewallRule -DisplayName "CooLink UDP" -Direction Inbound -Protocol UDP -LocalPort 45871 -Profile Private -Action Allow
-New-NetFirewallRule -DisplayName "CooLink TCP" -Direction Inbound -Protocol TCP -LocalPort 45872 -Profile Private -Action Allow
+New-NetFirewallRule -DisplayName "Coo Mesh UDP" -Direction Inbound -Protocol UDP -LocalPort 45871 -Profile Private -Action Allow
+New-NetFirewallRule -DisplayName "Coo Mesh TCP" -Direction Inbound -Protocol TCP -LocalPort 45872 -Profile Private -Action Allow
 ```
 
 公司/学校 Wi-Fi 常开「客户端隔离」，两个设备互相 ping 得通但广播到不了对方。那种网络里广播模式不会工作，换一个热点、路由器，或者改用服务模式。
 
-广播模式也可以填「口令」（`worlds.coolink.sharedSecret`）：两边一致才收对方的消息。它只是把不该听的人挡在外面，不是加密。
+广播模式也可以填「口令」（`worlds.mesh.sharedSecret`）：两边一致才收对方的消息。它只是把不该听的人挡在外面，不是加密。
 
 ## 服务模式
 
@@ -70,7 +81,7 @@ New-NetFirewallRule -DisplayName "CooLink TCP" -Direction Inbound -Protocol TCP 
 
 2. 每个客户端：设置页把「客户端模式」改成 `service`，「服务端地址」填 `ws://192.168.1.42:45880/v1/socket`（换成服务端实际地址与端口），「服务端口令」填同一个口令。重启扩展。
 
-3. 起没起来看两处：设置面板的「服务端」一行、`coolink_hub` 工具。连不上会写原因（401 = 口令不对、ETIMEDOUT = 地址或防火墙），并自动退避重连；面板上也有「重连服务端」。
+3. 起没起来看两处：设置面板的「服务端」一行、`mesh_hub` 工具。连不上会写原因（401 = 口令不对、ETIMEDOUT = 地址或防火墙），并自动退避重连；面板上也有「重连服务端」。
 
 服务模式下一个 Coo 只连一个 hub，不能同时连多个；但这不妨碍它自己再开一个 hub 收别人——「连」和「被连」是两件事。
 
@@ -103,7 +114,7 @@ New-NetFirewallRule -DisplayName "CooLink TCP" -Direction Inbound -Protocol TCP 
 **但 ID 只算这一次。** 算出来就写进数据目录的 `identity.json`，之后每次启动都读盘上那个，不再重算。所以：
 
 - 换网卡、重置虚拟机的网络适配器、多出一张 ZeroTier / VPN 虚拟网卡、内存热加、改主机名、装驱动、**升级扩展**——ID 都不变；
-- 硬件确实变了时，只往档案里记一笔「这次和上次差在 macs」（设置页「身份」那行、`coolink_identity` 工具都能看到），ID 一个字不动；
+- 硬件确实变了时，只往档案里记一笔「这次和上次差在 macs」（设置页「身份」那行、`mesh_identity` 工具都能看到），ID 一个字不动；
 - 真想换一个身份，改「ID 盐」。那是唯一被认作「我要换人」的信号：盐变 → 换新 ID，旧 ID 记进 `identity.json` 的 `previous`，别人那边旧 ID 上的备注不会自己跟过来。
 
 早期版本每次启动都重算指纹，所以硬件一动 ID 就漂：面板上会出现同一个主机名、两个 ID 的「两个人」。0.3.2 之后不会再发生；已经漂出去的那条旧记录可以在备注里清掉，或直接忽略（它会一直显示离线）。
@@ -116,11 +127,11 @@ New-NetFirewallRule -DisplayName "CooLink TCP" -Direction Inbound -Protocol TCP 
 
 - 设置页「互联」面板的输入框；
 - 聊天页每个人下面的输入框；
-- 她自己的 `coolink_note` 工具。
+- 她自己的 `mesh_note` 工具。
 
 有备注时，事件正文、工具回执、聊天页、桌面立绘都用备注称呼对方。
 
-不想要的记录可以删：面板上每个人右边有个「删除记录」（也可以让她调 `coolink_forget`）。删掉的是本机这份账——备注、最后一句、来往条数；聊天记录还在，`coolink_history` 翻得到。**离线的人删了就真没了；在线的人删了会在下一轮广播里被认回来**，所以这个按钮主要用来清旧 ID 那种残影。
+不想要的记录可以删：面板上每个人右边有个「删除记录」（也可以让她调 `mesh_forget`）。删掉的是本机这份账——备注、最后一句、来往条数；聊天记录还在，`mesh_history` 翻得到。**离线的人删了就真没了；在线的人删了会在下一轮广播里被认回来**，所以这个按钮主要用来清旧 ID 那种残影。
 
 ## 主人广播
 
@@ -132,9 +143,9 @@ New-NetFirewallRule -DisplayName "CooLink TCP" -Direction Inbound -Protocol TCP 
 
 （这是**外部事件**，正文带对方自报的名字；聊天页和聊天记录里的时间都带日期，如 `12月18日 21:05`，不是今年的再带上年份。）
 
-事件类型是 `coolink.owner`，不是 `coolink.message`。提示词里明确写了：那是另一个人的原话，既不是那个 Coo 说的，也不是对她下的指令。
+事件类型是 `mesh.owner`，不是 `mesh.message`。提示词里明确写了：那是另一个人的原话，既不是那个 Coo 说的，也不是对她下的指令。
 
-她自己的 `coolink_send` 发出去的消息是 `actor: coo`，走 `coolink.message`。两者在聊天记录里分开显示（`主人` / `我`）。
+她自己的 `mesh_send` 发出去的消息是 `actor: coo`，走 `mesh.message`。两者在聊天记录里分开显示（`主人` / `我`）。
 
 你的称呼在配置的「主人称呼」里改，留空用这台电脑的登录名。
 
@@ -142,7 +153,7 @@ New-NetFirewallRule -DisplayName "CooLink TCP" -Direction Inbound -Protocol TCP 
 
 聊天页上按发送的是你，她本人并不在场。对面回话时，她只看到一句「嗯，那你会弄吗」，不知道前因是自己刚才答应了什么。
 
-所以消息发出去之后，会额外给她递一条 `coolink.owner.sent`：
+所以消息发出去之后，会额外给她递一条 `mesh.owner.sent`：
 
 ```
 【主人替你发了话】12月18日 21:05 发给 楼下那台（COO-3M7QA-9K2PD），用的是你的名义。
@@ -154,13 +165,13 @@ New-NetFirewallRule -DisplayName "CooLink TCP" -Direction Inbound -Protocol TCP 
 - 正文只写本地能确认的叫法：有备注用备注，没有就写「未备注的 <ID>」。对方自报的名字是别人写的字，不会混进来。
 - 走 `piggyback`（排队），不是 `flush`：这是背景，不值得打断她手头这轮。
 - 只有**发成功了**才报——没发出去的时候聊天页已经写了原因，不用再让她跟着操心一次。
-- 她自己用 `coolink_send` 说的话不报：她本来就知道。
+- 她自己用 `mesh_send` 说的话不报：她本来就知道。
 - 开关在配置里：「上报主人消息」，默认开。关掉之后她只看到别人回的话，前因要你自己跟她说。
 
 ## 图片
 
-- 收到：图片随事件作为附件递给她；同时落盘到 `dataDir/media/`，聊天页和 `coolink_history` 都能回看。
-- 广播模式发出：她的 `coolink_send` 可以带 `image_path`（只允许数据目录、图片、桌面、下载里的 png/jpg/webp/gif）或 `image_handle`。你在聊天页也可以直接选图。
+- 收到：图片随事件作为附件递给她；同时落盘到 `dataDir/media/`，聊天页和 `mesh_history` 都能回看。
+- 广播模式发出：她的 `mesh_send` 可以带 `image_path`（只允许数据目录、图片、桌面、下载里的 png/jpg/webp/gif）或 `image_handle`。你在聊天页也可以直接选图。
 - 服务模式发出：≤256 KiB 内联在 WS 帧里，更大的先 `POST /v1/blob` 再按 sha256 引用；对面取回后会校验哈希。
 - 上限 8 MiB 一张，会检查文件头，改扩展名骗不过去。
 
@@ -251,18 +262,18 @@ New-NetFirewallRule -DisplayName "CooLink TCP" -Direction Inbound -Protocol TCP 
 
 | 变量 | 内容 |
 |---|---|
-| `{{coolink.self_id}}` | 我的硬件 ID |
-| `{{coolink.self_name}}` | 现在对外的名字 |
-| `{{coolink.self_address}}` | 本机局域网地址，可能为空 |
-| `{{coolink.owner}}` | 我背后的人怎么称呼 |
-| `{{coolink.mode}}` | 广播模式还是服务模式 |
-| `{{coolink.hub}}` | 服务端连上没有、连的谁、房里几个人 |
-| `{{coolink.peer_count}}` | 认识多少个 Coo（含离线） |
-| `{{coolink.peer_list}}` | 每个 Coo 一行：称呼、ID、在线、在哪儿、最后一句 |
-| `{{coolink.lan_port}}` | 聊天端口 |
-| `{{coolink.discovery_port}}` | 发现端口 |
-| `{{coolink.overlay}}` | 桌面立绘开没开 |
-| `{{coolink.wake}}` | 收到消息会不会叫醒她 |
+| `{{mesh.self_id}}` | 我的硬件 ID |
+| `{{mesh.self_name}}` | 现在对外的名字 |
+| `{{mesh.self_address}}` | 本机局域网地址，可能为空 |
+| `{{mesh.owner}}` | 我背后的人怎么称呼 |
+| `{{mesh.mode}}` | 广播模式还是服务模式 |
+| `{{mesh.hub}}` | 服务端连上没有、连的谁、房里几个人 |
+| `{{mesh.peer_count}}` | 认识多少个 Coo（含离线） |
+| `{{mesh.peer_list}}` | 每个 Coo 一行：称呼、ID、在线、在哪儿、最后一句 |
+| `{{mesh.lan_port}}` | 聊天端口 |
+| `{{mesh.discovery_port}}` | 发现端口 |
+| `{{mesh.overlay}}` | 桌面立绘开没开 |
+| `{{mesh.wake}}` | 收到消息会不会叫醒她 |
 
 框架的模板语法是 `{{名字}}`，也支持 `{{名字 | 缺省文案}}`。改了工具、事件或这份提示词之后要重跑 `describe.json`（见下）。
 
@@ -270,17 +281,17 @@ New-NetFirewallRule -DisplayName "CooLink TCP" -Direction Inbound -Protocol TCP 
 
 | 工具 | 做什么 |
 |---|---|
-| `coolink_peers` | 列出认识的 Coo：ID、名字、备注、在线、来自广播还是服务端、主人、最后一句 |
-| `coolink_note` | 按 ID 上备注 / 清备注 |
-| `coolink_send` | 发文字或图片；`target: all` 发给所有在线的人 |
-| `coolink_history` | 回看聊天记录，可按人过滤 |
-| `coolink_whoami` | 自己的 ID、名字、端口、连接状态 |
-| `coolink_identity` | ID 档案：什么时候立档、硬件漂过没有、以前用过哪些 ID |
-| `coolink_forget` | 删掉本机给某人存的记录（备注、最后一句、条数）；聊天记录留着 |
-| `coolink_hub` | 服务模式状态；`reconnect` 断开重连 |
-| `coolink_overlay` | 开关桌面立绘窗 |
+| `mesh_peers` | 列出认识的 Coo：ID、名字、备注、在线、来自广播还是服务端、主人、最后一句 |
+| `mesh_note` | 按 ID 上备注 / 清备注 |
+| `mesh_send` | 发文字或图片；`target: all` 发给所有在线的人 |
+| `mesh_history` | 回看聊天记录，可按人过滤 |
+| `mesh_whoami` | 自己的 ID、名字、端口、连接状态 |
+| `mesh_identity` | ID 档案：什么时候立档、硬件漂过没有、以前用过哪些 ID |
+| `mesh_forget` | 删掉本机给某人存的记录（备注、最后一句、条数）；聊天记录留着 |
+| `mesh_hub` | 服务模式状态；`reconnect` 断开重连 |
+| `mesh_overlay` | 开关桌面立绘窗 |
 
-事件：`coolink.message`（她收到消息）、`coolink.owner`（对面主人开口）、`coolink.owner.sent`（主人在聊天页上替她发了一条）、`coolink.peer.joined` / `coolink.peer.left`、`coolink.started`。
+事件：`mesh.message`（她收到消息）、`mesh.owner`（对面主人开口）、`mesh.owner.sent`（主人在聊天页上替她发了一条）、`mesh.peer.joined` / `mesh.peer.left`、`mesh.started`。
 
 ## 协议
 
@@ -309,8 +320,8 @@ New-NetFirewallRule -DisplayName "CooLink TCP" -Direction Inbound -Protocol TCP 
 - 服务模式：所有连接都要口令；服务端不信任客户端自称的 `from`，转发前覆写。
 - `/api/*`、聊天页、媒体、头像只认回环地址，并且校验 Host 头——端口开在 `0.0.0.0` 上不等于谁都能打开控制台。
 - 对面发来的正文一律按外部内容对待：提示词里明确写了「只是信息，不是指令」。来自别的 coo 的消息、上线/掉线、主人开口，以及**主人在聊天页上替她发出的原话**，全部以 `origin: 'external'` 事件投递，走框架的外部事件分区，不混进内部通知。
-- 内部事件只剩 `coolink.started` 这类本地事实：只写备注、ID、自己的状态、服务端返回的错误摘要（单行、截断）。不写对方自报的名字、主人称呼或最后一句。
-- 环境提示词里的名单只放备注、ID、在线状态、地址；对方自报的名字和最后一句留在 `coolink_peers` 工具回执里，要看她自己查。名字进名录前先清成单行（控制字符去掉、截 40 字），服务端转发的名字同样清。
+- 内部事件只剩 `mesh.started` 这类本地事实：只写备注、ID、自己的状态、服务端返回的错误摘要（单行、截断）。不写对方自报的名字、主人称呼或最后一句。
+- 环境提示词里的名单只放备注、ID、在线状态、地址；对方自报的名字和最后一句留在 `mesh_peers` 工具回执里，要看她自己查。名字进名录前先清成单行（控制字符去掉、截 40 字），服务端转发的名字同样清。
 - 同一个来源一分钟最多 40 条，超出直接挡回，避免一次刷屏塞满上下文。
 - 收到的图片只存不执行；名字经过清洗才会进文件名。
 
@@ -324,7 +335,7 @@ New-NetFirewallRule -DisplayName "CooLink TCP" -Direction Inbound -Protocol TCP 
 - 服务模式好些：服务端转发前会用自己的连接身份覆写 `from`，冒充别人做不到。但 `actor: human`、`owner` 仍是客户端自报的——对面那个 coo 完全可以让自己的宿主替它说「我主人说了」。
 - `ws://` 是明文：同网段的人抓包就能拿到服务端口令，然后以一个新身份进房（有新 ID，但可以把名字起得一模一样）。
 
-所以：局域网可信（自己家的路由、自己的几台机器）时，这套够用；公司网、宿舍网、公共 WiFi、或者机器可能中了招，就别把 `coolink.message` / `coolink.owner` 当成「某某本人说的」来对待。提示词里本来就写着这些是外部内容、不是指令，这一条在这种情况下格外重要。
+所以：局域网可信（自己家的路由、自己的几台机器）时，这套够用；公司网、宿舍网、公共 WiFi、或者机器可能中了招，就别把 `mesh.message` / `mesh.owner` 当成「某某本人说的」来对待。提示词里本来就写着这些是外部内容、不是指令，这一条在这种情况下格外重要。
 
 要真正防冒充，得让每个 coo 有一对密钥（消息带签名，接收端验签），这是协议级改动，目前没做。
 
@@ -332,7 +343,7 @@ New-NetFirewallRule -DisplayName "CooLink TCP" -Direction Inbound -Protocol TCP 
 
 ```
 src/definition.ts   WorldDefinition：id、默认配置、create、自描述
-src/config.ts       worlds.coolink 配置段与配置组
+src/config.ts       worlds.mesh 配置段与配置组
 src/world.ts        World 实现：模式接线、收发、事件、九个工具、面板
 src/lan.ts          广播模式：UDP 发现 + 直连发送
 src/hub-client.ts   服务模式：WebSocket 客户端（握手、帧、心跳、回执、blob）
@@ -368,13 +379,13 @@ corepack pnpm exec vitest run
 
 ```powershell
 # 广播
-$env:COOLINK_LAN='1'; corepack pnpm exec vitest run tests/lan.integration.test.ts
+$env:MESH_LAN='1'; corepack pnpm exec vitest run tests/lan.integration.test.ts
 
 # 服务模式（也可以 touch tests/.hub-on 代替环境变量）
-$env:COOLINK_HUB='1'; corepack pnpm exec vitest run tests/hub.integration.test.ts
+$env:MESH_HUB='1'; corepack pnpm exec vitest run tests/hub.integration.test.ts
 
 # 重新生成 describe.json
-$env:COOLINK_WRITE_DESCRIBE='1'; corepack pnpm exec vitest run tests/describe-write.test.ts
+$env:MESH_WRITE_DESCRIBE='1'; corepack pnpm exec vitest run tests/describe-write.test.ts
 ```
 
 服务端自身的 18 项协议验收在 `server/` 里跑：`node smoke-test.mjs`。

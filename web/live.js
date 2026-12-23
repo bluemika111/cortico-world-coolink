@@ -194,7 +194,7 @@ class Sprite {
     this.unheard = () => window.removeEventListener('message', onFrame);
 
     await this.hear(frame, 'loaded', 20000);
-    console.debug(`[coolink] ${this.peerId} frame loaded, init ${this.scheme}`);
+    console.debug(`[mesh] ${this.peerId} frame loaded, init ${this.scheme}`);
     frame.contentWindow?.postMessage(
       {
         t: 'init',
@@ -213,7 +213,7 @@ class Sprite {
       '*',
     );
     await this.hear(frame, 'ready', 25000);
-    console.debug(`[coolink] ${this.peerId} ready (${this.scheme})`);
+    console.debug(`[mesh] ${this.peerId} ready (${this.scheme})`);
   }
 
   /** 等帧里的一类消息。`error` 一律当失败。 */
@@ -1204,7 +1204,7 @@ async function pump() {
     } catch (err) {
       sprite.failed = true;
       sprite.err = err instanceof Error ? err.message : String(err);
-      console.warn(`[coolink] 立绘 ${sprite.peerId} (${sprite.scheme}) 起不来：${sprite.err}`);
+      console.warn(`[mesh] 立绘 ${sprite.peerId} (${sprite.scheme}) 起不来：${sprite.err}`);
       sprites.delete(sprite.peerId);
       if (card) {
         card.sprite = null;

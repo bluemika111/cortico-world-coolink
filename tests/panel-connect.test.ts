@@ -167,12 +167,12 @@ describe('连接页', () => {
     await tick();
 
     expect(saved).toHaveLength(1);
-    expect(saved[0].group).toBe('world:coolink');
-    expect(saved[0].values['worlds.coolink.port']).toBe(45900);
-    expect(saved[0].values['worlds.coolink.mode']).toBe('broadcast');
+    expect(saved[0].group).toBe('world:mesh');
+    expect(saved[0].values['worlds.mesh.port']).toBe(45900);
+    expect(saved[0].values['worlds.mesh.mode']).toBe('broadcast');
     // 没填口令就别提交，否则会把已有的清成空串
-    expect('worlds.coolink.sharedSecret' in saved[0].values).toBe(false);
-    expect('worlds.coolink.hubUrl' in saved[0].values).toBe(false);
+    expect('worlds.mesh.sharedSecret' in saved[0].values).toBe(false);
+    expect('worlds.mesh.hubUrl' in saved[0].values).toBe(false);
   });
 
   it('端口填得离谱时不写配置，当场说清楚', async () => {

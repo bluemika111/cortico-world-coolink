@@ -22,7 +22,7 @@ import type {
 } from 'cortico/core/types.ts';
 import { nowIso } from 'cortico/core/util.ts';
 import { chibiSvg } from './avatar.ts';
-import { COOLINK_CONFIG_GROUP, readAlign, readMode, readOverlayBottom, readOverlayOpacity, readOverlayScale, readPort, type CoolinkConfigSection, type CoolinkMode } from './config.ts';
+import { MESH_CONFIG_GROUP, readAlign, readMode, readOverlayBottom, readOverlayOpacity, readOverlayScale, readPort, type MeshConfigSection, type MeshMode } from './config.ts';
 import { HubClient, type HubIncoming, type HubMember, type HubStatus } from './hub-client.ts';
 import { ChatLog, type ChatImageRef } from './history.ts';
 import { collectFingerprint, fingerprintSummary, lanAddresses, type HardwareFingerprint } from './identity.ts';
@@ -73,9 +73,9 @@ const OVERLAY_MAX_FIGURES = 4;
 const SWEEP_MS = 5_000;
 
 /** 所有工具的声明；定义里的 describe 与 `tools()` 都取它。 */
-export const COOLINK_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
+export const MESH_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   {
-    name: 'coolink_peers',
+    name: 'mesh_peers',
     description:
       'List the Coos found on the local network: id, name, the note I keep for them, whether they are online, address and last message. Read-only.',
     tags: ['read'],
@@ -88,7 +88,7 @@ export const COOLINK_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     },
   },
   {
-    name: 'coolink_note',
+    name: 'mesh_note',
     description:
       'Set or clear the local note for a Coo, addressed by id, name or existing note. The note is what you and the operator see instead of their self-reported name. Pass an empty note to clear it.',
     tags: ['write'],
@@ -103,7 +103,7 @@ export const COOLINK_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     },
   },
   {
-    name: 'coolink_send',
+    name: 'mesh_send',
     description:
       'Send a message to another Coo on the LAN. target is "all" or a peer id / name / note. Give text, an image, or both. Images must be png, jpeg, webp or gif and at most 8 MiB. The receipt only says whether it reached the other machine; it never says she read it.',
     tags: ['act'],
@@ -120,7 +120,7 @@ export const COOLINK_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     },
   },
   {
-    name: 'coolink_history',
+    name: 'mesh_history',
     description:
       'Read recent chat lines with Coos, oldest first. Optionally filter to one peer. Read-only; this is the same log the operator sees in the chat page.',
     tags: ['read'],
@@ -134,21 +134,21 @@ export const COOLINK_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     },
   },
   {
-    name: 'coolink_whoami',
+    name: 'mesh_whoami',
     description:
-      'Report my own CooLink identity: hardware-derived id, current display name, LAN address, chat port and who is online. Read-only.',
+      'Report my own Coo Mesh identity: hardware-derived id, current display name, LAN address, chat port and who is online. Read-only.',
     tags: ['read'],
     parameters: { type: 'object', additionalProperties: false, properties: {} },
   },
   {
-    name: 'coolink_identity',
+    name: 'mesh_identity',
     description:
       'Report the id archive: when this machine\'s id was minted, whether the hardware fingerprint has drifted since, and which ids it used before. The id is minted once and kept in identity.json, so a swapped NIC, extra RAM, a renamed host, a driver update or an extension update does not change it. Read-only.',
     tags: ['read'],
     parameters: { type: 'object', additionalProperties: false, properties: {} },
   },
   {
-    name: 'coolink_forget',
+    name: 'mesh_forget',
     description:
       'Forget a Coo: delete the local record for that id — the note, the last line, the counters. Nothing is told to them, and their messages stay in the history log. If they are online right now they will reappear on the next announce, so this only really clears stale records (an old id, a machine that is gone).',
     tags: ['write'],
@@ -162,7 +162,7 @@ export const COOLINK_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     },
   },
   {
-    name: 'coolink_hub',
+    name: 'mesh_hub',
     description:
       'Report the service-mode connection, or reconnect it now. In broadcast mode there is nothing to reconnect. Read-only unless action is "reconnect".',
     tags: ['read'],
@@ -175,7 +175,7 @@ export const COOLINK_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
     },
   },
   {
-    name: 'coolink_overlay',
+    name: 'mesh_overlay',
     description:
       'Show or hide the sprite wall along the bottom of the desktop, one live sprite per online Coo. Windows only. Changing it is visible to the operator immediately.',
     tags: ['act'],
@@ -190,8 +190,8 @@ export const COOLINK_TOOL_DECLS: ReadonlyArray<Omit<ToolDef, 'handler'>> = [
   },
 ];
 
-export interface CoolinkWorldOptions {
-  cfg: CoolinkConfigSection;
+export interface MeshWorldOptions {
+  cfg: MeshConfigSection;
   timezone: string;
   /** 记录、备注、图片都写在这里。 */
   dataDir: string;
@@ -210,8 +210,8 @@ interface OutgoingImage {
   name: string;
 }
 
-export class CoolinkWorld implements World {
-  readonly id = 'coolink';
+export class MeshWorld implements World {
+  readonly id = 'mesh';
 
   private host: WorldHost | null = null;
   private running = false;
@@ -249,7 +249,7 @@ export class CoolinkWorld implements World {
   private hubStatus: HubStatus = 'off';
   private hubDetail = '';
   /** 起来时用的是哪种模式：配置改了但没重启时，面板要能把这话说出来。 */
-  private startedMode: CoolinkMode = 'broadcast';
+  private startedMode: MeshMode = 'broadcast';
   /** 服务端补发用的游标：已经收下的最大 seq。 */
   private hubSeq = 0;
   /** 桌宠那边的立绘：只借用，不复制。 */
@@ -267,7 +267,7 @@ export class CoolinkWorld implements World {
   /** 每个 peer 最近一分钟的到达时刻，用来挡住刷屏。 */
   private readonly arrivals = new Map<string, number[]>();
 
-  constructor(private readonly opts: CoolinkWorldOptions) {
+  constructor(private readonly opts: MeshWorldOptions) {
     this.clock = opts.now ?? Date.now;
     this.fingerprint = opts.fingerprint ?? collectFingerprint();
     this.history = new ChatLog({
@@ -285,38 +285,38 @@ export class CoolinkWorld implements World {
     // 名单只列前 15 个：认识的人会越攒越多，提示词不该无限长。
     const shown = all.slice(0, 15);
     let list = peerList(shown, timezone);
-    if (all.length > shown.length) list += `\n- …还有 ${all.length - shown.length} 个没列出，用 coolink_peers 看全的。`;
+    if (all.length > shown.length) list += `\n- …还有 ${all.length - shown.length} 个没列出，用 mesh_peers 看全的。`;
     return {
-      'coolink.self_id': this.selfId || '(启动中)',
-      'coolink.self_name': this.selfName(),
-      'coolink.self_address': lanAddresses()[0]?.address ?? '',
-      'coolink.peer_count': String(all.length),
-      'coolink.peer_list': list,
-      'coolink.lan_port': String(this.httpPort || readPort(this.opts.cfg.port, 45872)),
-      'coolink.discovery_port': String(this.discoveryPort || readPort(this.opts.cfg.discoveryPort, 45871)),
-      'coolink.overlay': this.overlay ? '正在桌面上显示' : '没开',
-      'coolink.wake': this.opts.cfg.wakeOnMessage ? '收到消息会立刻叫你' : '收到消息只排队，等你下次活动时一起看到',
-      'coolink.mode': readMode(this.opts.cfg.mode) === 'service' ? '服务模式（连服务端）' : '广播模式（局域网直连）',
-      'coolink.hub': this.hubLine(),
-      'coolink.owner': this.ownerName(),
+      'mesh.self_id': this.selfId || '(启动中)',
+      'mesh.self_name': this.selfName(),
+      'mesh.self_address': lanAddresses()[0]?.address ?? '',
+      'mesh.peer_count': String(all.length),
+      'mesh.peer_list': list,
+      'mesh.lan_port': String(this.httpPort || readPort(this.opts.cfg.port, 45872)),
+      'mesh.discovery_port': String(this.discoveryPort || readPort(this.opts.cfg.discoveryPort, 45871)),
+      'mesh.overlay': this.overlay ? '正在桌面上显示' : '没开',
+      'mesh.wake': this.opts.cfg.wakeOnMessage ? '收到消息会立刻叫你' : '收到消息只排队，等你下次活动时一起看到',
+      'mesh.mode': readMode(this.opts.cfg.mode) === 'service' ? '服务模式（连服务端）' : '广播模式（局域网直连）',
+      'mesh.hub': this.hubLine(),
+      'mesh.owner': this.ownerName(),
     };
   }
 
   tools(): ToolDef[] {
-    const byName = new Map(COOLINK_TOOL_DECLS.map((decl) => [decl.name, decl]));
+    const byName = new Map(MESH_TOOL_DECLS.map((decl) => [decl.name, decl]));
     const take = (name: string): ToolDef => {
       const decl = byName.get(name);
       if (!decl) throw new Error(`未知工具 ${name}`);
       return { ...decl, handler: (args, ctx) => this.call(name, args, ctx) };
     };
-    return COOLINK_TOOL_DECLS.map((decl) => take(decl.name));
+    return MESH_TOOL_DECLS.map((decl) => take(decl.name));
   }
 
   webUi(language?: string): WorldWebUiDecl {
     const zh = language !== 'en';
     const online = this.peers.online().length;
     return {
-      label: zh ? '互联' : 'CooLink',
+      label: zh ? '互联' : 'Coo Mesh',
       lamps: [
         {
           label: zh ? '局域网' : 'LAN',
@@ -345,7 +345,7 @@ export class CoolinkWorld implements World {
       panels: [
         {
           id: 'status',
-          title: zh ? '互联' : 'CooLink',
+          title: zh ? '互联' : 'Coo Mesh',
           description: zh ? '自己的身份、局域网里的 coo、备注和桌面立绘。' : 'Your identity, the Coos on the LAN, notes and the desktop sprites.',
           getMethods: ['state', 'sprite'],
         },
@@ -361,35 +361,35 @@ export class CoolinkWorld implements World {
       invoke: (panel, method, args) => this.panelInvoke(panel, method, args),
       promptDocs: [
         {
-          key: 'worlds.coolink.envPrompt',
-          title: zh ? '互联 · 环境提示词' : 'CooLink · environment prompt',
+          key: 'worlds.mesh.envPrompt',
+          title: zh ? '互联 · 环境提示词' : 'Coo Mesh · environment prompt',
           description: zh ? '说明局域网里都有谁、怎么说话、图片怎么来。' : 'Who is on the LAN, how to talk, how pictures arrive.',
           path: ENV_PROMPT_FILE,
           role: 'envPrompt',
           vars: [
-            { name: 'coolink.self_id', description: zh ? '我的硬件 ID。' : 'My hardware-derived id.' },
-            { name: 'coolink.self_name', description: zh ? '我现在对外用的名字。' : 'The name I announce.' },
-            { name: 'coolink.self_address', description: zh ? '本机局域网地址，可能为空。' : 'This machine\'s LAN address, may be empty.' },
-            { name: 'coolink.peer_count', description: zh ? '认识多少个 coo（含离线）。' : 'How many Coos I know, online or not.' },
+            { name: 'mesh.self_id', description: zh ? '我的硬件 ID。' : 'My hardware-derived id.' },
+            { name: 'mesh.self_name', description: zh ? '我现在对外用的名字。' : 'The name I announce.' },
+            { name: 'mesh.self_address', description: zh ? '本机局域网地址，可能为空。' : 'This machine\'s LAN address, may be empty.' },
+            { name: 'mesh.peer_count', description: zh ? '认识多少个 coo（含离线）。' : 'How many Coos I know, online or not.' },
             {
-              name: 'coolink.peer_list',
+              name: 'mesh.peer_list',
               description: zh ? '每个 coo 一行：称呼、ID、在线、地址、最后一句。' : 'One line per Coo: name, id, online state, address, last message.',
               multiline: true,
             },
-            { name: 'coolink.lan_port', description: zh ? '聊天服务端口。' : 'Chat port.' },
-            { name: 'coolink.discovery_port', description: zh ? '发现端口。' : 'Discovery port.' },
-            { name: 'coolink.overlay', description: zh ? '桌面立绘开没开。' : 'Whether desktop sprites are on.' },
-            { name: 'coolink.wake', description: zh ? '收到消息时会不会叫醒她。' : 'Whether a message wakes her.' },
-            { name: 'coolink.mode', description: zh ? '广播模式还是服务模式。' : 'Broadcast or service mode.' },
-            { name: 'coolink.hub', description: zh ? '服务端连上没有，连的谁。' : 'Whether the hub is connected, and to what.' },
-            { name: 'coolink.owner', description: zh ? '我背后的人怎么称呼。' : 'What my human is called.' },
+            { name: 'mesh.lan_port', description: zh ? '聊天服务端口。' : 'Chat port.' },
+            { name: 'mesh.discovery_port', description: zh ? '发现端口。' : 'Discovery port.' },
+            { name: 'mesh.overlay', description: zh ? '桌面立绘开没开。' : 'Whether desktop sprites are on.' },
+            { name: 'mesh.wake', description: zh ? '收到消息时会不会叫醒她。' : 'Whether a message wakes her.' },
+            { name: 'mesh.mode', description: zh ? '广播模式还是服务模式。' : 'Broadcast or service mode.' },
+            { name: 'mesh.hub', description: zh ? '服务端连上没有，连的谁。' : 'Whether the hub is connected, and to what.' },
+            { name: 'mesh.owner', description: zh ? '我背后的人怎么称呼。' : 'What my human is called.' },
           ],
         },
       ],
       links: this.server
         ? [{ label: zh ? '打开聊天页' : 'Open chat page', href: `http://127.0.0.1:${this.httpPort}/`, inheritTheme: true }]
         : [],
-      config: [COOLINK_CONFIG_GROUP],
+      config: [MESH_CONFIG_GROUP],
     };
   }
 
@@ -433,7 +433,7 @@ export class CoolinkWorld implements World {
     if (mode === 'service') this.startHub(host);
     this.discovery?.announceNow();
 
-    await this.push('coolink.started', this.startedText(), { trigger: 'piggyback' }, { origin: 'internal' });
+    await this.push('mesh.started', this.startedText(), { trigger: 'piggyback' }, { origin: 'internal' });
 
     if (this.opts.cfg.autoOverlay && this.httpPort > 0) this.setOverlay(true);
     this.scheduleSweep(host);
@@ -597,13 +597,13 @@ export class CoolinkWorld implements World {
       result.peer.owner = member.owner;
       result.peer.figure = member.figure;
       if (result.isNew || result.cameOnline) {
-        void this.push('coolink.peer.joined', renderJoined(result.peer, result.renamedFrom), { trigger: 'piggyback' });
+        void this.push('mesh.peer.joined', renderJoined(result.peer, result.renamedFrom), { trigger: 'piggyback' });
       }
     }
     for (const peer of this.peers.list()) {
       if (peer.via !== 'hub' || !peer.online || seen.has(peer.id)) continue;
       if (this.peers.markOffline(peer.id)) {
-        void this.push('coolink.peer.left', renderLeft(peer, this.opts.timezone), { trigger: 'piggyback' });
+        void this.push('mesh.peer.left', renderLeft(peer, this.opts.timezone), { trigger: 'piggyback' });
       }
     }
     this.scheduleSave();
@@ -618,7 +618,7 @@ export class CoolinkWorld implements World {
     );
     result.peer.owner = member.owner;
     result.peer.figure = member.figure;
-    void this.push('coolink.peer.joined', renderJoined(result.peer, result.renamedFrom), { trigger: 'piggyback' });
+    void this.push('mesh.peer.joined', renderJoined(result.peer, result.renamedFrom), { trigger: 'piggyback' });
     this.scheduleSave();
   }
 
@@ -626,7 +626,7 @@ export class CoolinkWorld implements World {
     const peer = this.peers.markOffline(id);
     if (!peer) return;
     // 服务端自己关连接时 reason 是 timeout/kicked，对她来说都是「下线了」。
-    void this.push('coolink.peer.left', renderLeft(peer, this.opts.timezone) + (reason === 'kicked' ? '（被服务端移出）' : ''), { trigger: 'piggyback' });
+    void this.push('mesh.peer.left', renderLeft(peer, this.opts.timezone) + (reason === 'kicked' ? '（被服务端移出）' : ''), { trigger: 'piggyback' });
     this.scheduleSave();
   }
 
@@ -681,7 +681,7 @@ export class CoolinkWorld implements World {
         const note = hubDown && peer.via === 'hub'
           ? '和服务端连不上了，不一定是她走了，连回来会自己上线。'
           : undefined;
-        void this.push('coolink.peer.left', renderLeft(peer, this.opts.timezone, note), { trigger: 'piggyback' });
+        void this.push('mesh.peer.left', renderLeft(peer, this.opts.timezone, note), { trigger: 'piggyback' });
       }
       // 顺手看一眼立绘墙的摆法：设置页改的是活配置，只有这里知道要重开窗口。
       this.syncOverlayPlace();
@@ -738,7 +738,7 @@ export class CoolinkWorld implements World {
       this.discovery?.greet(address);
     }
     if (result.isNew || result.cameOnline) {
-      void this.push('coolink.peer.joined', renderJoined(result.peer, result.renamedFrom), { trigger: 'piggyback' });
+      void this.push('mesh.peer.joined', renderJoined(result.peer, result.renamedFrom), { trigger: 'piggyback' });
     }
   }
 
@@ -805,7 +805,7 @@ export class CoolinkWorld implements World {
      * 历史已经落盘了，回执就该立刻给；事件排队慢是宿主自己的节奏。
      */
     void this.push(
-      msg.actor === 'human' ? 'coolink.owner' : 'coolink.message',
+      msg.actor === 'human' ? 'mesh.owner' : 'mesh.message',
       text,
       { trigger: this.opts.cfg.wakeOnMessage ? 'flush' : 'piggyback' },
       { senderKey: peer.id, blobs },
@@ -950,7 +950,7 @@ export class CoolinkWorld implements World {
     // 老 config.json 里没有这个键：缺省当开，不能因为读不到就把功能关掉。
     if (this.opts.cfg.reportOwnerMessage === false || !sent.length) return;
     void this.push(
-      'coolink.owner.sent',
+      'mesh.owner.sent',
       renderOwnerSent({
         owner: this.ownerName(),
         peers: sent,
@@ -985,23 +985,23 @@ export class CoolinkWorld implements World {
 
   private async call(name: string, args: Record<string, unknown>, ctx: ToolCallContext): Promise<string | ToolOutcome> {
     switch (name) {
-      case 'coolink_peers':
+      case 'mesh_peers':
         return this.toolPeers(args);
-      case 'coolink_note':
+      case 'mesh_note':
         return this.toolNote(args);
-      case 'coolink_send':
+      case 'mesh_send':
         return this.toolSend(args);
-      case 'coolink_history':
+      case 'mesh_history':
         return this.toolHistory(args);
-      case 'coolink_whoami':
+      case 'mesh_whoami':
         return this.toolWhoami();
-      case 'coolink_identity':
+      case 'mesh_identity':
         return this.toolIdentity();
-      case 'coolink_forget':
+      case 'mesh_forget':
         return this.toolForget(args);
-      case 'coolink_hub':
+      case 'mesh_hub':
         return this.toolHub(args);
-      case 'coolink_overlay':
+      case 'mesh_overlay':
         return this.toolOverlay(args);
       default:
         return { text: `没有这个工具：${name}`, failed: true };
@@ -1022,7 +1022,7 @@ export class CoolinkWorld implements World {
     const peer = this.peers.resolve(args.id);
     if (!peer) {
       return {
-        text: `没找到「${String(args.id ?? '')}」。先用 coolink_peers 看一遍 ID 和名字；备注只能上给已经见过的人。`,
+        text: `没找到「${String(args.id ?? '')}」。先用 mesh_peers 看一遍 ID 和名字；备注只能上给已经见过的人。`,
         failed: true,
       };
     }
@@ -1148,7 +1148,7 @@ export class CoolinkWorld implements World {
     const peer = this.peers.resolve(args.id);
     if (!peer) {
       return {
-        text: `没找到「${String(args.id ?? '')}」。先用 coolink_peers 看一遍 ID 和名字。`,
+        text: `没找到「${String(args.id ?? '')}」。先用 mesh_peers 看一遍 ID 和名字。`,
         failed: true,
       };
     }
@@ -1161,7 +1161,7 @@ export class CoolinkWorld implements World {
     if (wasOnline) {
       return `已经删掉 ${who} 的记录（备注「${removed.note || '无'}」也没了），但她这会儿在线，下一次广播会重新认回来。现在名册里还有 ${left} 个。`;
     }
-    return `已经删掉 ${who} 的记录（备注「${removed.note || '无'}」、最后一句、来往条数）。聊天记录还在，用 coolink_history 能翻到。现在名册里还有 ${left} 个。`;
+    return `已经删掉 ${who} 的记录（备注「${removed.note || '无'}」、最后一句、来往条数）。聊天记录还在，用 mesh_history 能翻到。现在名册里还有 ${left} 个。`;
   }
 
   private toolHub(args: Record<string, unknown>): string | ToolOutcome {

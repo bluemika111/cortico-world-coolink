@@ -106,7 +106,7 @@ function promptLine(peer: PeerRecord, timezone: string): string {
  * 环境提示词里的名单。一个人都没有时也要说清楚，不能留空让模型猜。
  *
  * 这里刻意不写对方自报的名字，也不写最后一句：那是别人写的字，
- * 系统前缀里只放本地能确认的东西。想知道她们自称什么，用 `coolink_peers`。
+ * 系统前缀里只放本地能确认的东西。想知道她们自称什么，用 `mesh_peers`。
  */
 export function peerList(peers: readonly PeerRecord[], timezone: string): string {
   if (!peers.length) return '现在局域网里还没有别的 coo。';

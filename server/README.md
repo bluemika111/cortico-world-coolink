@@ -1,4 +1,4 @@
-# Coolink Hub（Windows 服务端）
+# Coo Mesh Hub（Windows 服务端；原 Coolink Hub，协议 v1 兼容）
 
 按 `../docs/PROTOCOL-SERVICE.md` v1 实现的**独立**服务模式服务端。
 一个进程 = 一个 hub = 一间房；一个**聊天口令**对应一间房。**管理口令独立**，不跟聊天口令共用。
@@ -26,7 +26,7 @@
 ### 方式 B：命令行
 
 ```bat
-cd /d D:\Coopanion\cortico-world-coolink\server
+cd /d D:\Coopanion\cortico-world-mesh\server
 node hub.mjs
 node hub.mjs --port 45880 --token 聊天口令 --admin-token 管理口令
 node hub.mjs --config D:\path\to\config.json
@@ -45,7 +45,7 @@ node hub.mjs --help
 首次启动 Windows 可能弹窗，勾选**专用网络**允许；或手动放行 TCP 端口（默认 45880）：
 
 ```powershell
-New-NetFirewallRule -DisplayName "Coolink Hub" -Direction Inbound -Protocol TCP -LocalPort 45880 -Action Allow -Profile Private
+New-NetFirewallRule -DisplayName "Coo Mesh Hub" -Direction Inbound -Protocol TCP -LocalPort 45880 -Action Allow -Profile Private
 ```
 
 ## 3. 客户端怎么填

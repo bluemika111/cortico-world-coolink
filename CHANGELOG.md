@@ -1,5 +1,19 @@
 # 更新日志
 
+## 0.4.0
+
+**改名：CooLink → Coo Mesh，把 `coolink` 让给 Coopanion 官方手机 App。**
+
+- 包名 `cortico-world-coolink` → `cortico-world-mesh`；World id `coolink` → `mesh`；英文显示名 `CooLink` → `Coo Mesh`；中文名「互联」不变。
+- 工具名 `coolink_*` → `mesh_*`（9 个）；事件类型 `coolink.*` → `mesh.*`；环境提示词变量 `{{coolink.*}}` → `{{mesh.*}}`；配置组 `world:coolink` → `world:mesh`，配置键 `worlds.coolink.*` → `worlds.mesh.*`。
+- 自动迁移（`src/migrate.ts`，新世界构造时执行，幂等，失败只记 warning）：
+  - `worlds.coolink` → `worlds.mesh`（新段已有键优先，旧键删除，备份 `config.json.bak-before-mesh`），本次启动的活配置立刻拿到旧值（包括 `enabled`）；
+  - `<部署>/worlds/coolink/` 提示词覆盖目录 → `worlds/mesh/`，里面旧占位符、工具名、事件名、显示名一并替换；
+  - 若发现按 world id 分开的旧数据目录（`dataDir/coolink` 或同级 `/coolink`），内容并入新目录，已有的新文件不覆盖。
+- 运行数据不用搬：部署共享 `dataDir` 根部的 `identity.json`、`peers.json`、`chat.jsonl`、`overlay.json`、`media/`、`avatars/` 不随 World id 变；ID 哈希标签仍为 `coolink/1`，所以**身份 ID 不变**。
+- 线协议保持兼容：LAN/hub 的 `X-Coolink-*`、`x-coolink-secret` 头与 hub 的 `COOLINK_*` 环境变量保留旧名，新旧客户端和老 hub 还能互通。
+- 新包装好后请停用/卸载旧包 `cortico-world-coolink`（市场里会标成被 `cortico-world-mesh` 取代）；第一次重启后旧的 `worlds.coolink` 配置键会被迁走，旧包不会再被启用。两个包共用同一份数据目录，不要同时启用两者。
+
 ## 0.3.16
 
 **把主人代发的那条补上下文也当成外部内容。**

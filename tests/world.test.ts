@@ -3,8 +3,8 @@ import { createServer, request, type Server } from 'node:http';
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CoolinkWorld } from '../src/world.ts';
-import { COOLINK_DEFAULTS, type CoolinkConfigSection } from '../src/config.ts';
+import { MeshWorld } from '../src/world.ts';
+import { MESH_DEFAULTS, type MeshConfigSection } from '../src/config.ts';
 import type { HardwareFingerprint } from '../src/identity.ts';
 import type { LaunchOptions, OverlayHandle } from '../src/overlay.ts';
 import type { PeerRegistry } from '../src/peers.ts';
@@ -52,20 +52,20 @@ async function panelSend(httpPort: number, body: Record<string, unknown>): Promi
 }
 
 let dataDir = '';
-let world: CoolinkWorld | null = null;
+let world: MeshWorld | null = null;
 let host: FakeHost;
 
 function make(
-  over: Partial<CoolinkConfigSection> = {},
+  over: Partial<MeshConfigSection> = {},
   fp?: HardwareFingerprint,
-): { world: CoolinkWorld; host: FakeHost; internals: Internals } {
-  const cfg: CoolinkConfigSection = {
-    ...COOLINK_DEFAULTS,
+): { world: MeshWorld; host: FakeHost; internals: Internals } {
+  const cfg: MeshConfigSection = {
+    ...MESH_DEFAULTS,
     name: '测试机',
     port: 46_100 + Math.floor(Math.random() * 300),
     ...over,
   };
-  const w = new CoolinkWorld({ cfg, timezone: 'Asia/Shanghai', dataDir, transport: 'none', fingerprint: fp });
+  const w = new MeshWorld({ cfg, timezone: 'Asia/Shanghai', dataDir, transport: 'none', fingerprint: fp });
   const h = new FakeHost();
   return { world: w, host: h, internals: w as unknown as Internals };
 }
@@ -100,7 +100,7 @@ describe('World 接线', () => {
 
     expect(made.internals.selfId).toMatch(/^COO-[0-9A-Z]{5}-[0-9A-Z]{5}$/);
     expect(made.internals.httpPort).toBeGreaterThan(0);
-    const started = host.events.find((e) => e.type === 'coolink.started');
+    const started = host.events.find((e) => e.type === 'mesh.started');
     expect(started).toBeTruthy();
     expect(started!.text).toContain(made.internals.selfId);
     expect(host.pushOpts[host.events.indexOf(started!)]?.trigger).toBe('piggyback');
@@ -111,11 +111,11 @@ describe('World 接线', () => {
     world = made.world;
     await world.start(host.asHost());
     const vars = world.envPromptVars() as Record<string, string>;
-    expect(vars['coolink.self_id']).toBe(made.internals.selfId);
-    expect(vars['coolink.self_name']).toBe('测试机');
-    expect(vars['coolink.peer_count']).toBe('0');
-    expect(vars['coolink.peer_list']).toContain('还没有别的 coo');
-    expect(vars['coolink.lan_port']).toBe(String(made.internals.httpPort));
+    expect(vars['mesh.self_id']).toBe(made.internals.selfId);
+    expect(vars['mesh.self_name']).toBe('测试机');
+    expect(vars['mesh.peer_count']).toBe('0');
+    expect(vars['mesh.peer_list']).toContain('还没有别的 coo');
+    expect(vars['mesh.lan_port']).toBe(String(made.internals.httpPort));
   });
 
   it('把自己桌宠那套立绘报出去，也交给立绘墙', async () => {
@@ -135,15 +135,15 @@ describe('World 接线', () => {
     world = make().world;
     const names = world.tools().map((t) => t.name);
     expect(names).toEqual([
-      'coolink_peers',
-      'coolink_note',
-      'coolink_send',
-      'coolink_history',
-      'coolink_whoami',
-      'coolink_identity',
-      'coolink_forget',
-      'coolink_hub',
-      'coolink_overlay',
+      'mesh_peers',
+      'mesh_note',
+      'mesh_send',
+      'mesh_history',
+      'mesh_whoami',
+      'mesh_identity',
+      'mesh_forget',
+      'mesh_hub',
+      'mesh_overlay',
     ]);
   });
 
@@ -159,7 +159,7 @@ describe('World 接线', () => {
     await world.start(host.asHost());
     expect(second.internals.selfId).toBe(id);
 
-    const out = await world.tools().find((t) => t.name === 'coolink_identity')!.handler({}, {} as never);
+    const out = await world.tools().find((t) => t.name === 'mesh_identity')!.handler({}, {} as never);
     const text = typeof out === 'string' ? out : out.text;
     expect(text).toContain(id);
     expect(text).toContain('macs');
@@ -177,7 +177,7 @@ describe('World 接线', () => {
     await world.start(host.asHost());
     expect(salted.internals.selfId).not.toBe(id);
 
-    const out = await world.tools().find((t) => t.name === 'coolink_identity')!.handler({}, {} as never);
+    const out = await world.tools().find((t) => t.name === 'mesh_identity')!.handler({}, {} as never);
     const text = typeof out === 'string' ? out : out.text;
     expect(text).toContain(id);
     expect(text).toContain('以前用过');
@@ -191,12 +191,12 @@ describe('World 接线', () => {
       { t: 'hi', v: 1, id: 'COO-AAAAA-AAAAA', name: '阿蓝', port: 45_872, instance: 'x', avatar: false, secret: false },
       '10.0.0.9',
     );
-    const tool = world.tools().find((t) => t.name === 'coolink_note')!;
+    const tool = world.tools().find((t) => t.name === 'mesh_note')!;
     const receipt = await tool.handler({ id: 'COO-AAAAA-AAAAA', note: '楼下那台' }, {} as never);
     expect(String(receipt)).toContain('楼下那台');
     expect(made.internals.peers.get('COO-AAAAA-AAAAA')?.note).toBe('楼下那台');
 
-    const peers = await world.tools().find((t) => t.name === 'coolink_peers')!.handler({}, {} as never);
+    const peers = await world.tools().find((t) => t.name === 'mesh_peers')!.handler({}, {} as never);
     expect(String(peers)).toContain('楼下那台');
   });
 
@@ -209,11 +209,11 @@ describe('World 接线', () => {
       { t: 'hi', v: 1, id: stale, name: '阿蓝', port: 45_872, instance: 'x', avatar: false, secret: false },
       '10.0.0.9',
     );
-    await world.tools().find((t) => t.name === 'coolink_note')!.handler({ id: stale, note: '虚拟机里那台' }, {} as never);
+    await world.tools().find((t) => t.name === 'mesh_note')!.handler({ id: stale, note: '虚拟机里那台' }, {} as never);
     // 让她离线：旧 ID 的残影就是这样，人早不在了。
     made.internals.peers.markOffline(stale);
 
-    const tool = world.tools().find((t) => t.name === 'coolink_forget')!;
+    const tool = world.tools().find((t) => t.name === 'mesh_forget')!;
     const receipt = await tool.handler({ id: stale }, {} as never);
     expect(String(receipt)).toContain('已经删掉');
     expect(String(receipt)).toContain('虚拟机里那台');
@@ -229,7 +229,7 @@ describe('World 接线', () => {
       { t: 'hi', v: 1, id: live, name: '小蓝鱼', port: 45_872, instance: 'y', avatar: false, secret: false },
       '10.0.0.9',
     );
-    const receipt = await world.tools().find((t) => t.name === 'coolink_forget')!.handler({ id: live }, {} as never);
+    const receipt = await world.tools().find((t) => t.name === 'mesh_forget')!.handler({ id: live }, {} as never);
     expect(String(receipt)).toContain('重新认回来');
     expect(made.internals.peers.get(live)).toBeUndefined();
   });
@@ -237,7 +237,7 @@ describe('World 接线', () => {
   it('删不存在的人不装作删掉了', async () => {
     world = make().world;
     await world.start(host.asHost());
-    const out = await world.tools().find((t) => t.name === 'coolink_forget')!.handler({ id: 'COO-ZZZZZ-ZZZZZ' }, {} as never);
+    const out = await world.tools().find((t) => t.name === 'mesh_forget')!.handler({ id: 'COO-ZZZZZ-ZZZZZ' }, {} as never);
     const failed = typeof out === 'string' ? false : out.failed === true;
     expect(failed).toBe(true);
   });
@@ -264,7 +264,7 @@ describe('World 接线', () => {
       '127.0.0.1',
     );
 
-    const send = world.tools().find((t) => t.name === 'coolink_send')!;
+    const send = world.tools().find((t) => t.name === 'mesh_send')!;
     const receipt = await send.handler({ target: '小海', text: '在吗' }, {} as never);
     expect(String(receipt)).toContain('已把一句话发给');
     expect(received).toHaveLength(1);
@@ -293,7 +293,7 @@ describe('World 接线', () => {
     // 消息本身是主人以她的名义发的：历史里 outgoing，但发起人是 human
     expect(made.internals.history.list(10).some((r) => r.text === '在吗，帮我看一下那个开关' && r.outgoing)).toBe(true);
 
-    const report = host.events.find((e) => e.type === 'coolink.owner.sent');
+    const report = host.events.find((e) => e.type === 'mesh.owner.sent');
     expect(report).toBeTruthy();
     expect(report!.text).toContain('主人替你发了话');
     // 这条是外部事件：主人敲的原话属于别人写的聊天内容，走外部事件分区。
@@ -323,7 +323,7 @@ describe('World 接线', () => {
     const res = await panelSend(made.internals.httpPort, { target: 'COO-DDDDD-DDDDD', text: '还是发出去了' });
     expect(res.json.ok).toBe(true);
     expect(made.internals.history.list(10).some((r) => r.text === '还是发出去了' && r.outgoing)).toBe(true);
-    expect(host.events.some((e) => e.type === 'coolink.owner.sent')).toBe(false);
+    expect(host.events.some((e) => e.type === 'mesh.owner.sent')).toBe(false);
 
     await peer.close();
   });
@@ -338,9 +338,9 @@ describe('World 接线', () => {
       '127.0.0.1',
     );
 
-    await world.tools().find((t) => t.name === 'coolink_send')!.handler({ target: '小海', text: '我自己说的' }, {} as never);
+    await world.tools().find((t) => t.name === 'mesh_send')!.handler({ target: '小海', text: '我自己说的' }, {} as never);
     // 她说的话她自己知道，再补一条等于把她的上下文灌成复读
-    expect(host.events.some((e) => e.type === 'coolink.owner.sent')).toBe(false);
+    expect(host.events.some((e) => e.type === 'mesh.owner.sent')).toBe(false);
 
     await peer.close();
   });
@@ -392,7 +392,7 @@ describe('World 接线', () => {
       sentAt: new Date().toISOString(),
       image: null,
     });
-    const event = host.events.find((e) => e.type === 'coolink.message')!;
+    const event = host.events.find((e) => e.type === 'mesh.message')!;
     expect(event.text).toContain('小鲸鱼');
     // 别顺手把成员表里的名字也清成空
     expect(made.internals.peers.get(id)?.name).toBe('小鲸鱼');
@@ -426,7 +426,7 @@ describe('World 接线', () => {
     world = made.world;
     await world.start(host.asHost());
     // 宿主写配置后 cfg 是活引用：模式立刻变，但服务是按广播模式起的
-    (made.world as unknown as { opts: { cfg: CoolinkConfigSection } }).opts.cfg.mode = 'service';
+    (made.world as unknown as { opts: { cfg: MeshConfigSection } }).opts.cfg.mode = 'service';
     const invoke = (world as unknown as {
       panelInvoke: (panel: string, method: string, args: unknown[]) => Promise<unknown>;
     }).panelInvoke;
@@ -469,7 +469,7 @@ describe('World 接线', () => {
     expect(bad.ok).toBe(false);
 
     // 设置页只改不透明度：右键打开的穿透得留着
-    const cfg = (made.world as unknown as { opts: { cfg: CoolinkConfigSection } }).opts.cfg;
+    const cfg = (made.world as unknown as { opts: { cfg: MeshConfigSection } }).opts.cfg;
     await invoke.call(world, 'status', 'sprite', [{ clickThrough: true, opacity: 0.4 }]);
     cfg.overlayOpacity = 0.8;
     expect(await read()).toEqual({ clickThrough: true, opacity: 0.8 });
@@ -505,7 +505,7 @@ describe('World 接线', () => {
       if (res.status === 200) ok += 1;
     }
     expect(ok).toBe(40);
-    expect(host.events.filter((e) => e.type === 'coolink.message')).toHaveLength(40);
+    expect(host.events.filter((e) => e.type === 'mesh.message')).toHaveLength(40);
   });
 
   it('对端发来的消息进事件，图片落到数据目录', async () => {
@@ -527,7 +527,7 @@ describe('World 接线', () => {
     });
     expect(res.status).toBe(200);
 
-    const message = host.events.find((e) => e.type === 'coolink.message');
+    const message = host.events.find((e) => e.type === 'mesh.message');
     expect(message).toBeTruthy();
     expect(message!.text).toContain('阿绿');
     expect(message!.text).toContain('看这个');
@@ -556,7 +556,7 @@ describe('World 接线', () => {
         body,
       });
     }
-    expect(host.events.filter((e) => e.type === 'coolink.message')).toHaveLength(1);
+    expect(host.events.filter((e) => e.type === 'mesh.message')).toHaveLength(1);
   });
 
   it('她正忙时回执照旧立刻给，不把对面拖成超时', async () => {
@@ -589,11 +589,11 @@ describe('World 接线', () => {
     expect(Date.now() - began).toBeLessThan(1_000);
     // 历史已经落下，事件还排在门口：这就是「收到了但还没叫醒她」
     expect(made.internals.history.list(10).some((r) => r.text === '在吗')).toBe(true);
-    expect(host.events.some((e) => e.type === 'coolink.message')).toBe(false);
+    expect(host.events.some((e) => e.type === 'mesh.message')).toBe(false);
 
     release();
     await new Promise<void>((r) => setTimeout(r, 10));
-    expect(host.events.some((e) => e.type === 'coolink.message')).toBe(true);
+    expect(host.events.some((e) => e.type === 'mesh.message')).toBe(true);
   });
 
   it('关掉「收到就叫醒」后只排队', async () => {
@@ -605,7 +605,7 @@ describe('World 接线', () => {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ v: 1, id: 'm', from: 'COO-EEEEE-EEEEE', name: '小灰', text: '嗯' }),
     });
-    const message = host.events.find((e) => e.type === 'coolink.message')!;
+    const message = host.events.find((e) => e.type === 'mesh.message')!;
     expect(host.pushOpts[host.events.indexOf(message)]?.trigger).toBe('piggyback');
   });
 
@@ -622,7 +622,7 @@ describe('World 接线', () => {
     expect((await send()).status).toBe(403);
     expect((await send('wrong')).status).toBe(403);
     expect((await send('open-sesame')).status).toBe(200);
-    expect(host.events.filter((e) => e.type === 'coolink.message')).toHaveLength(1);
+    expect(host.events.filter((e) => e.type === 'mesh.message')).toHaveLength(1);
   });
 
   it('本机聊天页能发消息，非本机地址被挡在外面', async () => {
@@ -679,13 +679,13 @@ describe('World 接线', () => {
       return handle;
     };
 
-    const cfg: CoolinkConfigSection = {
-      ...COOLINK_DEFAULTS,
+    const cfg: MeshConfigSection = {
+      ...MESH_DEFAULTS,
       name: '测试机',
       port: 46_400 + Math.floor(Math.random() * 200),
       autoOverlay: false,
     };
-    const w = new CoolinkWorld({ cfg, timezone: 'Asia/Shanghai', dataDir, transport: 'none', fingerprint: TEST_FP, launcher });
+    const w = new MeshWorld({ cfg, timezone: 'Asia/Shanghai', dataDir, transport: 'none', fingerprint: TEST_FP, launcher });
     world = w;
     await w.start(host.asHost());
     const inner = w as unknown as {
@@ -740,13 +740,13 @@ describe('World 接线', () => {
           }),
       };
     };
-    const cfg: CoolinkConfigSection = {
-      ...COOLINK_DEFAULTS,
+    const cfg: MeshConfigSection = {
+      ...MESH_DEFAULTS,
       name: '测试机',
       port: 46_600 + Math.floor(Math.random() * 200),
       autoOverlay: false,
     };
-    const w = new CoolinkWorld({ cfg, timezone: 'Asia/Shanghai', dataDir, transport: 'none', fingerprint: TEST_FP, launcher });
+    const w = new MeshWorld({ cfg, timezone: 'Asia/Shanghai', dataDir, transport: 'none', fingerprint: TEST_FP, launcher });
     world = w;
     await w.start(host.asHost());
     const inner = w as unknown as {
@@ -775,7 +775,7 @@ describe('World 接线', () => {
     const made = make();
     world = made.world;
     await world.start(host.asHost());
-    const tool = world.tools().find((t) => t.name === 'coolink_overlay')!;
+    const tool = world.tools().find((t) => t.name === 'mesh_overlay')!;
     const receipt = await tool.handler({ show: 'yes' }, {} as never);
     expect(String(receipt)).toContain('true');
   });

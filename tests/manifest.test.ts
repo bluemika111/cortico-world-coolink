@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { EXTENSION_API_VERSIONS, parseExtensionManifest } from 'cortico/extensions/manifest.ts';
 import { checkDescribe } from 'cortico/extensions/describe-export.ts';
-import { COOLINK } from '../src/definition.ts';
+import { MESH } from '../src/definition.ts';
 
 const pkgDir = process.cwd();
 const pkg = JSON.parse(readFileSync(join(pkgDir, 'package.json'), 'utf8')) as Record<string, unknown>;
@@ -27,12 +27,12 @@ describe('扩展契约', () => {
   });
 
   it('包的 id 与定义一致', () => {
-    expect(COOLINK.id).toBe('coolink');
-    expect(pkg.name).toBe('cortico-world-coolink');
+    expect(MESH.id).toBe('mesh');
+    expect(pkg.name).toBe('cortico-world-mesh');
   });
 
   it('describe.json 与代码里的自描述逐字相同', async () => {
-    const report = await checkDescribe('world', COOLINK, 'describe.json', {
+    const report = await checkDescribe('world', MESH, 'describe.json', {
       scratchDir,
       packageDir: pkgDir,
       repoRoot: pkgDir,
@@ -69,14 +69,14 @@ describe('扩展契约', () => {
   });
 
   it('每个工具的说明都是英文且不空', () => {
-    for (const tool of COOLINK.describe!.tools) {
+    for (const tool of MESH.describe!.tools) {
       expect(tool.description.length).toBeGreaterThan(20);
       expect(tool.description).not.toMatch(/[\u4e00-\u9fff]/);
     }
   });
 
   it('事件都有中英说明', () => {
-    for (const event of COOLINK.describe!.events) {
+    for (const event of MESH.describe!.events) {
       const text = event.description as string | { zh?: string; en?: string };
       const zh = typeof text === 'string' ? text : text.zh ?? '';
       const en = typeof text === 'string' ? text : text.en ?? '';
